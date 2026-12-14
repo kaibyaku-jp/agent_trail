@@ -1,15 +1,14 @@
 name: CI
 
 # Each job is billed in whole minutes, so checks share a job where they can,
-# and workflows run only when what they test changed.
+# and pushes to main that change only docs/ skip the run. Pull requests always
+# run, because main requires these checks to pass before a merge.
 on:
   push:
     branches: [main]
     paths-ignore:
       - "docs/**"
   pull_request:
-    paths-ignore:
-      - "docs/**"
   # Weekly, to notice breakage from new releases of Ruby or dependencies.
   schedule:
     - cron: "17 21 * * 1"
