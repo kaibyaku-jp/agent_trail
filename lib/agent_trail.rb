@@ -1,9 +1,41 @@
 # frozen_string_literal: true
 
 require_relative "agent_trail/version"
+require_relative "agent_trail/configuration"
+require_relative "agent_trail/context"
 
 # Records LLM events from Rails apps in the BigQuery Agent Analytics
-# agent_events format. Nothing is implemented yet; see docs/concept.md.
+# agent_events format. See docs/concept.md for the plan.
 module AgentTrail
   class Error < StandardError; end
+
+  class << self
+    def config
+      @config ||= Configuration.new
+    end
+
+    def configure
+      yield config
+    end
+
+    # Puts the settings back to their defaults. Meant for tests.
+    def reset_config!
+      @config = Configuration.new
+    end
+
+    # Ties the LLM calls made inside the block to a session, a user and a
+    # prompt version. Blocks can be nested; inner values win.
+    #
+    #   AgentTrail.with_context(session_id: conversation.id, user_id: current_user.id,
+    #                           prompt_version: "support-v12") do
+    #     RubyLLM.chat.ask(message)
+    #   end
+    def with_context(**values, &)
+      Context.with(**values, &)
+    end
+
+    def current_context
+      Context.current
+    end
+  end
 end
