@@ -9,7 +9,7 @@ welcome as code.
 
 ## Setting up
 
-Use Ruby 3.2 or later.
+Use Ruby 3.3 or later.
 
 ```sh
 bin/setup   # or: bundle install
@@ -23,7 +23,7 @@ bundle exec rake build    # build the gem into pkg/
 bundle exec rspec spec/agent_trail_spec.rb  # one spec file
 ```
 
-CI runs the same commands on Ruby 3.2, 3.3, 3.4 and 4.0.
+CI runs the same commands on Ruby 3.3, 3.4 and 4.0.
 
 ## Pull requests
 
