@@ -102,3 +102,28 @@ RSpec.describe "AgentTrail.configure" do
     expect(AgentTrail.config.capture_content).to be(false)
   end
 end
+
+RSpec.describe "AgentTrail::Context.current_run" do
+  it "is nil outside any block" do
+    expect(AgentTrail::Context.current_run).to be_nil
+  end
+
+  it "gives the outermost block one trace and invocation that inner blocks share" do
+    outer = inner = nil
+    AgentTrail.with_context(session_id: "c-1") do
+      outer = AgentTrail::Context.current_run
+      AgentTrail.with_context(user_id: 1) { inner = AgentTrail::Context.current_run }
+    end
+
+    expect(outer.trace_id).to match(/\A\h{32}\z/)
+    expect(outer.invocation_id).to match(/\Ae-\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/)
+    expect(inner).to eq(outer)
+    expect(AgentTrail::Context.current_run).to be_nil
+  end
+
+  it "starts a new run for the next block" do
+    first = AgentTrail.with_context(session_id: "c-1") { AgentTrail::Context.current_run }
+    second = AgentTrail.with_context(session_id: "c-1") { AgentTrail::Context.current_run }
+    expect(second.trace_id).not_to eq(first.trace_id)
+  end
+end

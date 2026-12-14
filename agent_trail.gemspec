@@ -16,4 +16,6 @@ Gem::Specification.new do |spec|
   spec.metadata["rubygems_mfa_required"] = "true"
 
   spec.files = Dir.glob(["lib/**/*.rb", "README.md", "LICENSE", "CHANGELOG.md"], base: __dir__)
+
+  spec.add_dependency "activesupport", ">= 7.1"
 end
