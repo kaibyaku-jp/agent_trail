@@ -25,6 +25,15 @@ bundle exec rspec spec/agent_trail_spec.rb  # one spec file
 
 CI runs the same commands on Ruby 3.3, 3.4 and 4.0.
 
+The specs in `spec/integration` write to
+[bigquery-emulator](https://github.com/goccy/bigquery-emulator) and are
+skipped unless it is running. No Google Cloud account is needed:
+
+```sh
+bigquery-emulator --project=test-project --dataset=analytics --port=9050
+BIGQUERY_EMULATOR_HOST=http://localhost:9050/ bundle exec rspec spec/integration
+```
+
 ## Pull requests
 
 - Keep each commit to one change, with its specs in the same commit.
