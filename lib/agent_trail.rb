@@ -3,6 +3,10 @@
 require_relative "agent_trail/version"
 require_relative "agent_trail/configuration"
 require_relative "agent_trail/context"
+require_relative "agent_trail/schema"
+require_relative "agent_trail/ids"
+require_relative "agent_trail/llm_call"
+require_relative "agent_trail/row_builder"
 
 # Records LLM events from Rails apps in the BigQuery Agent Analytics
 # agent_events format. See docs/concept.md for the plan.
