@@ -1,0 +1,70 @@
+name: CI
+
+# Each job is billed in whole minutes, so checks share a job where they can,
+# and workflows run only when what they test changed.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+  # Weekly, to notice breakage from new releases of Ruby or dependencies.
+  schedule:
+    - cron: "17 21 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.ruby }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.2", "3.3", "3.4", "4.0"]
+    env:
+      # Lint and packaging need to run once, not per Ruby.
+      MAIN: ${{ matrix.ruby == '3.2' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - run: bundle exec rake spec
+      - if: env.MAIN == 'true'
+        run: bundle exec rake standard
+      - if: env.MAIN == 'true'
+        run: bundle exec rake build
+
+  # An early warning only, on the weekly run; a failure here does not fail the build.
+  ruby-head:
+    name: test (head) [experimental]
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    continue-on-error: true
+    env:
+      # Precompiled native gems often do not declare support for ruby-head yet.
+      BUNDLE_FORCE_RUBY_PLATFORM: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        with:
+          ruby-version: head
+          bundler-cache: true
+      - run: bundle exec rake spec

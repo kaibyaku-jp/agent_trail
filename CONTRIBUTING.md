@@ -1,0 +1,55 @@
+# Contributing
+
+Thank you for helping with agent_trail. Bug reports, ideas and pull requests
+are all welcome.
+
+agent_trail is at the concept stage: [docs/concept.md](docs/concept.md)
+describes what it is meant to do. Discussion of the design in issues is as
+welcome as code.
+
+## Setting up
+
+Use Ruby 3.2 or later.
+
+```sh
+bin/setup   # or: bundle install
+```
+
+## Running the checks
+
+```sh
+bundle exec rake          # all specs and lint (standard)
+bundle exec rake build    # build the gem into pkg/
+bundle exec rspec spec/agent_trail_spec.rb  # one spec file
+```
+
+CI runs the same commands on Ruby 3.2, 3.3, 3.4 and 4.0.
+
+## Pull requests
+
+- Keep each commit to one change, with its specs in the same commit.
+- Write commit messages that say what changed and why.
+- Run `bundle exec rake` before pushing.
+- Add an entry under `Unreleased` in `CHANGELOG.md` for user-facing changes.
+- Never commit credentials, service account keys or `.env` files, and keep
+  real prompts and user data out of specs and fixtures.
+
+Please report security issues privately as described in
+[SECURITY.md](SECURITY.md), not in public issues.
+
+## Branches and releases
+
+agent_trail works on one branch, `main`.
+
+- Every change is a short-lived branch merged into `main` through a pull
+  request. There is no `develop` branch, and no long-lived feature branch:
+  a large feature lands as a series of small pull requests, tracked by a
+  milestone and a parent issue.
+- `main` can be released at any time. Parts of a feature that is not done
+  yet may be merged when nothing reaches them yet or they are off unless
+  turned on, and they are not described in the README or CHANGELOG until
+  they work.
+- A release is a `v*` tag on `main`. Versions follow Semantic Versioning:
+  new features raise the minor version, fixes alone the patch version.
+  While the version is 0.x, a change that breaks compatibility also raises
+  the minor version and is called out in the CHANGELOG.
