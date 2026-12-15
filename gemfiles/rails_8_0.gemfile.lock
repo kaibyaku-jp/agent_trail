@@ -1,7 +1,7 @@
 PATH
   remote: ..
   specs:
-    agent_trail (0.1.0)
+    agent_trail (0.1.1)
       activesupport (>= 7.1)
       google-cloud-bigquery (~> 1.50)
 
