@@ -16,6 +16,11 @@ module AgentTrail
     #   total_ms only.
     # - tool_call.ruby_llm, one per tool call: TOOL_STARTING and
     #   TOOL_COMPLETED (or TOOL_ERROR).
+    # - agent.ruby_llm, around each run of a RubyLLM::Agent: AGENT_STARTING
+    #   and AGENT_COMPLETED (or AGENT_ERROR). The calls the agent makes are
+    #   children of its span. Its start is needed for that, so this event
+    #   goes to an AgentListener, which ActiveSupport::Notifications calls
+    #   at start and at finish.
     # - invocation.agent_trail, from Context when an outermost with_context
     #   block that recorded a call ends: INVOCATION_STARTING and
     #   INVOCATION_COMPLETED (or INVOCATION_ERROR). Its span is the parent
@@ -26,11 +31,27 @@ module AgentTrail
     class Subscriber
       EVENT = "chat.ruby_llm"
       TOOL_EVENT = "tool_call.ruby_llm"
+      AGENT_EVENT = "agent.ruby_llm"
       EVENTS = /\A(?:chat\.ruby_llm|tool_call\.ruby_llm|invocation\.agent_trail)\z/
 
+      # Returns the subscriptions, for ActiveSupport::Notifications.unsubscribe.
       def self.subscribe(sink:, config: AgentTrail.config, logger: nil)
         subscriber = new(sink: sink, config: config, logger: logger)
-        ActiveSupport::Notifications.subscribe(EVENTS, subscriber)
+        [
+          ActiveSupport::Notifications.subscribe(EVENTS, subscriber),
+          ActiveSupport::Notifications.subscribe(AGENT_EVENT, subscriber.agent_listener)
+        ]
+      end
+
+      # Hears agent.ruby_llm at its start and at its finish.
+      class AgentListener
+        def initialize(subscriber)
+          @subscriber = subscriber
+        end
+
+        def start(_name, _id, payload) = @subscriber.agent_started(payload)
+
+        def finish(_name, _id, payload) = @subscriber.agent_finished(payload)
       end
 
       def initialize(sink:, config: AgentTrail.config, logger: nil, random: Random)
@@ -55,7 +76,57 @@ module AgentTrail
         @logger.warn("agent_trail dropped a #{event.name} event: #{e.class}")
       end
 
+      def agent_listener = AgentListener.new(self)
+
+      def agent_started(payload) # :nodoc:
+        Context.start_agent(payload[:agent_name], payload) if @config.enabled
+      rescue => e
+        @logger.warn("agent_trail dropped an #{AGENT_EVENT} event: #{e.class}")
+      end
+
+      # Closes the agent's span even when recording is off or fails, so the
+      # calls that follow are not put under it.
+      def agent_finished(payload) # :nodoc:
+        span = Context.finish_agent(payload)
+        return unless span && @config.enabled && sampled?(span.run)
+
+        chat = payload[:chat]
+        agent = AgentRun.new(
+          name: span.name, description: payload[:agent_description], model: model_of(chat),
+          instruction: (instruction_of(chat) if @config.capture_content), sub_agents: sub_agents_of(chat),
+          started_at: span.started_at, finished_at: Time.now, error: payload[:exception_object],
+          trace_id: span.run.trace_id, span_id: span.span_id, parent_span_id: span.parent_span_id,
+          invocation_id: span.run.invocation_id
+        )
+        @sink.call(RowBuilder.new(config: @config, context: AgentTrail.current_context).agent_rows(agent))
+        Context.record!
+      rescue => e
+        @logger.warn("agent_trail dropped an #{AGENT_EVENT} event: #{e.class}")
+      end
+
       private
+
+      def model_of(chat)
+        model = chat.model if chat.respond_to?(:model)
+        model.respond_to?(:id) ? model.id : model
+      end
+
+      def instruction_of(chat)
+        return unless chat.respond_to?(:messages)
+
+        system = Array(chat.messages).select { |m| m.respond_to?(:role) && m.role.to_s == "system" }
+        system.empty? ? nil : system.map { |m| text_of(m.content) }.join("\n\n")
+      end
+
+      # The tools that are agents, by the names the model calls them.
+      def sub_agents_of(chat)
+        tools = chat.tools if chat.respond_to?(:tools)
+        return [] unless tools.is_a?(Hash)
+
+        tools.select { |_name, tool| tool_origin(tool) == "SUB_AGENT" }.keys.map(&:to_s)
+      rescue
+        [] # Chat#tools raises when two tools share a name
+      end
 
       def record_call(event)
         run = Context.current_run
@@ -80,7 +151,7 @@ module AgentTrail
           name: payload[:tool_name], origin: tool_origin(payload[:tool]),
           args: payload[:tool_arguments], result: error ? nil : result, error: error,
           started_at: finished_at - (event.duration / 1000.0), finished_at: finished_at,
-          trace_id: run&.trace_id, parent_span_id: run&.span_id, invocation_id: run&.invocation_id,
+          trace_id: run&.trace_id, parent_span_id: Context.parent_span_id(run), invocation_id: run&.invocation_id,
           agent: payload[:agent_name]
         )
         @sink.call(RowBuilder.new(config: @config, context: AgentTrail.current_context).tool_rows(tool))
@@ -143,7 +214,7 @@ module AgentTrail
           finish_reason: response.respond_to?(:finish_reason) ? response.finish_reason : nil,
           error: payload[:exception_object],
           trace_id: run&.trace_id,
-          parent_span_id: run&.span_id,
+          parent_span_id: Context.parent_span_id(run),
           invocation_id: run&.invocation_id,
           agent: payload[:agent_name]
         )

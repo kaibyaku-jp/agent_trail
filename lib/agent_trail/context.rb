@@ -14,9 +14,14 @@ module AgentTrail
   # when the block exits, and an ended scope is never read: a thread left
   # holding one falls back to the enclosing scope that is still running, or
   # to no context at all.
+  #
+  # Running agents (RubyLLM's agent.ruby_llm event) are kept the same way,
+  # as AgentSpans: the calls an agent makes are children of its span. An
+  # agent run outside any with_context block is a trace of its own.
   module Context
     KEYS = %i[session_id user_id prompt_version].freeze
     STORAGE_KEY = :agent_trail_context
+    AGENT_KEY = :agent_trail_agent
     EMPTY = {}.freeze
 
     # Payload IDs restored from a job must look like the ones Ids makes.
@@ -63,6 +68,27 @@ module AgentTrail
       def recorded? = @recorded
     end
 
+    # One running agent, from the start of its event to the end. token is
+    # the event's payload, which tells this run from a nested one.
+    class AgentSpan
+      attr_reader :name, :run, :span_id, :parent_span_id, :parent, :started_at, :token
+
+      def initialize(name:, run:, parent_span_id:, parent:, token:)
+        @name = name
+        @run = run
+        @span_id = Ids.span_id
+        @parent_span_id = parent_span_id
+        @parent = parent
+        @token = token
+        @started_at = Time.now
+        @ended = false
+      end
+
+      def end! = (@ended = true)
+
+      def ended? = @ended
+    end
+
     module_function
 
     def current
@@ -70,7 +96,37 @@ module AgentTrail
     end
 
     def current_run
-      live_scope&.run
+      live_scope&.run || live_agent&.run
+    end
+
+    # The span a call made now belongs under: the running agent's, when it
+    # runs in this trace, or else the invocation's.
+    def parent_span_id(run = current_run)
+      agent = live_agent
+      return agent.span_id if agent && run && agent.run == run
+
+      run&.span_id
+    end
+
+    # Opens an AgentSpan for an agent run that starts now and makes it the
+    # current one.
+    def start_agent(name, token)
+      run = current_run || new_run(span_id: nil)
+      span = AgentSpan.new(name: name, run: run, parent_span_id: parent_span_id(run), parent: Fiber[AGENT_KEY],
+        token: token)
+      Fiber[AGENT_KEY] = span
+    end
+
+    # Closes the AgentSpan that start_agent opened with this token and
+    # returns it; nil when there is none in this fiber.
+    def finish_agent(token)
+      span = Fiber[AGENT_KEY]
+      span = span.parent until span.nil? || span.token.equal?(token)
+      return unless span
+
+      span.end!
+      Fiber[AGENT_KEY] = span.parent
+      span
     end
 
     def with(**values, &)
@@ -114,13 +170,15 @@ module AgentTrail
 
     # The current context and run as plain strings, for carrying them across
     # a process boundary such as a job queue. nil outside any block.
+    # span_id is the span the job's calls belong under: the running agent's,
+    # or the invocation's.
     def dump
-      scope = live_scope
-      return unless scope
+      run = current_run
+      return unless run
 
-      scope.values.transform_keys(&:to_s).transform_values { |v| v&.to_s }
-        .merge("trace_id" => scope.run.trace_id, "invocation_id" => scope.run.invocation_id,
-          "span_id" => scope.run.span_id)
+      current.transform_keys(&:to_s).transform_values { |v| v&.to_s }
+        .merge("trace_id" => run.trace_id, "invocation_id" => run.invocation_id, "span_id" => parent_span_id(run))
+        .compact
     end
 
     # Runs the block inside a context that dump produced, so its LLM calls
@@ -159,6 +217,13 @@ module AgentTrail
     end
     private_class_method :live_scope
 
+    def live_agent
+      span = Fiber[AGENT_KEY]
+      span = span.parent while span&.ended?
+      span
+    end
+    private_class_method :live_agent
+
     def enter(scope)
       saved = Fiber[STORAGE_KEY]
       begin
@@ -171,8 +236,8 @@ module AgentTrail
     end
     private_class_method :enter
 
-    def new_run
-      Run.new(trace_id: Ids.trace_id, invocation_id: "e-#{SecureRandom.uuid}", span_id: Ids.span_id)
+    def new_run(span_id: Ids.span_id)
+      Run.new(trace_id: Ids.trace_id, invocation_id: "e-#{SecureRandom.uuid}", span_id: span_id)
     end
     private_class_method :new_run
   end

@@ -80,7 +80,7 @@ module AgentTrail
     # seconds.
     def stop(timeout: 10)
       writer = @start_mutex.synchronize do
-        ActiveSupport::Notifications.unsubscribe(@subscription) if @subscription
+        Array(@subscription).each { |subscription| ActiveSupport::Notifications.unsubscribe(subscription) }
         @subscription = nil
         @writer.tap { @writer = nil }
       end

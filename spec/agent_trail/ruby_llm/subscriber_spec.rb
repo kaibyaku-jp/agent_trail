@@ -8,6 +8,8 @@ module RubyLLMFakes
   Message = Struct.new(:role, :content, :tokens, :finish_reason)
   Tokens = Struct.new(:input, :output)
   Content = Struct.new(:text)
+  Chat = Struct.new(:model, :messages, :tools)
+  Model = Struct.new(:id)
 
   # Content whose text must not be read.
   class Untouchable
@@ -223,14 +225,14 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
   end
 
   describe ".subscribe" do
-    it "subscribes a new subscriber to chat.ruby_llm" do
-      sub = described_class.subscribe(sink: ->(rows) { written.concat(rows) }, config: config, logger: Logger.new(log))
+    it "subscribes a new subscriber to RubyLLM's events, agent runs included" do
+      subs = described_class.subscribe(sink: ->(rows) { written.concat(rows) }, config: config, logger: Logger.new(log))
       written.clear
       ActiveSupport::Notifications.unsubscribe(subscription)
-      chat
-      expect(written.size).to eq(2)
+      ActiveSupport::Notifications.instrument("agent.ruby_llm", agent_name: "SupportAgent") { chat }
+      expect(written.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE AGENT_STARTING AGENT_COMPLETED])
     ensure
-      ActiveSupport::Notifications.unsubscribe(sub)
+      subs&.each { |sub| ActiveSupport::Notifications.unsubscribe(sub) }
     end
   end
 
@@ -401,6 +403,142 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
       chat
       expect(written.first["attributes"].keys).not_to include("tools", "llm_config")
       expect(written.last["attributes"]["usage_metadata"].keys).not_to include("cached_content_token_count")
+    end
+  end
+
+  describe "agents" do
+    # What RubyLLM 2.2.3's Chat#running_agent instruments around a run of a
+    # RubyLLM::Agent; chat is the agent's Chat.
+    let!(:agent_subscription) do
+      ActiveSupport::Notifications.subscribe("agent.ruby_llm", subscriber.agent_listener)
+    end
+
+    after { ActiveSupport::Notifications.unsubscribe(agent_subscription) }
+
+    def agent_chat(tools: {})
+      RubyLLMFakes::Chat.new(RubyLLMFakes::Model.new("claude-sonnet-5-5"), [message(:system, "You answer billing questions.")], tools)
+    end
+
+    def run_agent(name = "BillingAgent", chat: agent_chat, description: "Answers billing questions", &block)
+      payload = {agent_name: name, chat: chat, agent_description: description}
+      ActiveSupport::Notifications.instrument("agent.ruby_llm", payload) { block&.call }
+    end
+
+    def by_type = written.group_by { |r| r["event_type"] }
+
+    it "writes AGENT_STARTING and AGENT_COMPLETED around the run, as the parent of its calls" do
+      AgentTrail.with_context(session_id: "c-1", prompt_version: "v1") do
+        run_agent do
+          chat
+          tool_call
+        end
+      end
+
+      expect(written.map { |r| r["event_type"] }).to eq(%w[
+        LLM_REQUEST LLM_RESPONSE TOOL_STARTING TOOL_COMPLETED AGENT_STARTING AGENT_COMPLETED
+        INVOCATION_STARTING INVOCATION_COMPLETED
+      ])
+      starting = by_type["AGENT_STARTING"].first
+      invocation = by_type["INVOCATION_STARTING"].first
+      expect(starting["parent_span_id"]).to eq(invocation["span_id"])
+      expect(by_type["AGENT_COMPLETED"].first["span_id"]).to eq(starting["span_id"])
+      calls = written.select { |r| r["event_type"].start_with?("LLM_", "TOOL_") }
+      expect(calls.map { |r| r["parent_span_id"] }.uniq).to eq([starting["span_id"]])
+      expect(written.map { |r| r["trace_id"] }.uniq.size).to eq(1)
+      expect(starting).to include("agent" => "BillingAgent", "session_id" => "c-1", "content" => nil)
+      expect(starting["attributes"]).to include("agent_description" => "Answers billing questions",
+        "model" => "claude-sonnet-5-5")
+      expect(starting["timestamp"]).to be <= by_type["LLM_REQUEST"].first["timestamp"]
+      expect(by_type["AGENT_COMPLETED"].first["latency_ms"]).to include("total_ms")
+    end
+
+    it "puts a subagent under the agent that ran it, and lists it as a sub agent" do
+      agent_tool = Class.new { def self.name = "RubyLLM::AgentTool" }
+      tool = Class.new(agent_tool).new
+      chat_with_subagent = agent_chat(tools: {research_agent: tool, lookup_order: Object.new})
+
+      run_agent("SupportAgent", chat: chat_with_subagent) do
+        run_agent("ResearchAgent") { chat }
+      end
+
+      outer = written.find { |r| r["event_type"] == "AGENT_STARTING" && r["agent"] == "SupportAgent" }
+      inner = written.find { |r| r["event_type"] == "AGENT_STARTING" && r["agent"] == "ResearchAgent" }
+      expect(outer["parent_span_id"]).to be_nil
+      expect(outer["attributes"]["sub_agents"]).to eq(["research_agent"])
+      expect(inner["parent_span_id"]).to eq(outer["span_id"])
+      expect(by_type["LLM_REQUEST"].first["parent_span_id"]).to eq(inner["span_id"])
+      expect(written.map { |r| r["trace_id"] }.uniq.size).to eq(1)
+    end
+
+    it "makes a run outside with_context a trace of its own, with no invocation rows" do
+      run_agent { chat }
+      run_agent { chat }
+
+      expect(written.map { |r| r["event_type"] }.uniq).to eq(%w[LLM_REQUEST LLM_RESPONSE AGENT_STARTING AGENT_COMPLETED])
+      expect(written.map { |r| r["trace_id"] }.uniq.size).to eq(2)
+      expect(written.map { |r| r["invocation_id"] }).to all(start_with("e-"))
+    end
+
+    it "puts calls after the run back under the invocation" do
+      AgentTrail.with_context(prompt_version: "v1") do
+        run_agent { chat }
+        chat
+      end
+
+      last_call = written.reverse.find { |r| r["event_type"] == "LLM_REQUEST" }
+      expect(last_call["parent_span_id"]).to eq(by_type["INVOCATION_STARTING"].first["span_id"])
+    end
+
+    it "writes AGENT_ERROR when the run raised" do
+      expect { run_agent { raise IOError, "timeout" } }.to raise_error(IOError)
+
+      expect(written.last).to include("event_type" => "AGENT_ERROR", "status" => "ERROR", "error_message" => "IOError")
+      expect(AgentTrail::Context.current_run).to be_nil
+    end
+
+    it "keeps the instruction only with capture_content" do
+      config.capture_content = true
+      run_agent
+      expect(by_type["AGENT_STARTING"].first["content"]).to eq("text_summary" => "You answer billing questions.")
+    end
+
+    it "gives a job enqueued inside the run the agent's span as its parent" do
+      payload = nil
+      AgentTrail.with_context(session_id: "c-1") { run_agent { payload = AgentTrail::Context.dump } }
+      AgentTrail::Context.restore(payload) { chat }
+
+      expect(by_type["LLM_REQUEST"].first["parent_span_id"]).to eq(by_type["AGENT_STARTING"].first["span_id"])
+    end
+
+    it "closes the span when recording is off, and records nothing" do
+      config.enabled = false
+      run_agent { chat }
+      config.enabled = true
+      chat
+
+      expect(written.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE])
+      expect(written.first["parent_span_id"]).to be_nil
+    end
+
+    it "logs and drops the run when the sink fails, and still closes the span" do
+      failing = described_class.new(sink: ->(_) { raise IOError, "disk full" }, config: config, logger: Logger.new(log))
+      ActiveSupport::Notifications.unsubscribe(agent_subscription)
+      sub = ActiveSupport::Notifications.subscribe("agent.ruby_llm", failing.agent_listener)
+
+      expect(run_agent { :ok }).to eq(:ok)
+      expect(log.string).to include("dropped an agent.ruby_llm event: IOError")
+      expect(AgentTrail::Context.current_run).to be_nil
+    ensure
+      ActiveSupport::Notifications.unsubscribe(sub) if sub
+    end
+
+    it "follows the trace's sampling, agent rows included" do
+      config.sample_rate = 0.5
+      20.times { run_agent { chat } }
+
+      written.group_by { |r| r["trace_id"] }.each_value do |rows|
+        expect(rows.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE AGENT_STARTING AGENT_COMPLETED])
+      end
     end
   end
 end
