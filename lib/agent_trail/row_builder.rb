@@ -78,7 +78,7 @@ module AgentTrail
         attributes: attributes("model" => call.model),
         latency_ms: {"total_ms" => duration_ms(call)}.compact,
         status: "ERROR",
-        error_message: cut(message)
+        error_message: text(message)
       )
     end
 

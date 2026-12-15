@@ -5,7 +5,9 @@ module AgentTrail
   # out of the log, so recording content has to be turned on on purpose.
   class Configuration
     attr_accessor :project_id, :dataset_id, :table_id, :agent_name, :capture_content, :redact, :enabled
-    attr_reader :sample_rate
+    attr_reader :sample_rate, :content_history
+
+    CONTENT_HISTORY = %i[latest full].freeze
 
     def initialize
       @project_id = nil
@@ -15,6 +17,7 @@ module AgentTrail
       @capture_content = false
       @redact = nil
       @sample_rate = 1.0
+      @content_history = :latest
       @enabled = true
     end
 
@@ -23,6 +26,18 @@ module AgentTrail
         raise ArgumentError, "sample_rate must be a number from 0 to 1, got #{rate.inspect}"
       end
       @sample_rate = rate.to_f
+    end
+
+    # With capture_content on, which messages an LLM_REQUEST row keeps:
+    # :latest, the default, keeps only what is new since the model last
+    # answered (the user's message, or the tool results), so a long
+    # conversation is not stored again on every call; :full keeps the
+    # system prompt and the whole history, as the ADK plugin does.
+    def content_history=(value)
+      unless CONTENT_HISTORY.include?(value)
+        raise ArgumentError, "content_history must be one of #{CONTENT_HISTORY.inspect}, got #{value.inspect}"
+      end
+      @content_history = value
     end
   end
 end

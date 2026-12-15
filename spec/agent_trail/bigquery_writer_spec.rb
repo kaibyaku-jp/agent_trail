@@ -3,8 +3,8 @@
 require "google/cloud/bigquery"
 require "stringio"
 
-# Stands in for BigQuery's tabledata.insertAll behind a real AsyncInserter,
-# so the gem's own batching and row conversion run in these tests.
+# Stands in for BigQuery's tabledata.insertAll behind a real Table#insert,
+# so the gem's own row conversion and response handling run in these tests.
 module BigQueryFakes
   Response = Google::Apis::BigqueryV2::InsertAllTableDataResponse
   RowErrors = Google::Apis::BigqueryV2::InsertAllTableDataResponse::InsertError
@@ -19,7 +19,8 @@ module BigQueryFakes
       @reply = ->(_rows) { Response.new(insert_errors: []) }
     end
 
-    def insert_tabledata_json_rows(dataset_id, table_id, json_rows, insert_ids:, project_id:, **)
+    def insert_tabledata(dataset_id, table_id, rows, insert_ids:, project_id:, **)
+      json_rows = rows.map { |row| Google::Cloud::Bigquery::Convert.to_json_row(row) }
       @requests << {dataset_id: dataset_id, table_id: table_id, rows: json_rows, insert_ids: insert_ids}
       reply.call(json_rows)
     end
@@ -43,14 +44,16 @@ end
 RSpec.describe AgentTrail::BigQueryWriter do
   let(:service) { BigQueryFakes::Service.new }
   let(:log) { StringIO.new }
-  let(:writer) do
-    described_class.new(table: BigQueryFakes::Table.new(service), logger: Logger.new(log), interval: 60)
-  end
+  let(:options) { {interval: 60} }
+  let(:writer) { described_class.new(table: BigQueryFakes::Table.new(service), logger: Logger.new(log), **options) }
 
-  let(:rows) do
+  let(:rows) { rows_for }
+
+  def rows_for(response_text: nil)
+    config = AgentTrail::Configuration.new.tap { |c| c.capture_content = !response_text.nil? }
     call = AgentTrail::LlmCall.new(model: "m", started_at: Time.utc(2026, 1, 1), finished_at: Time.utc(2026, 1, 1, 0, 0, 1),
-      messages: [], input_tokens: 3, output_tokens: 4)
-    AgentTrail::RowBuilder.new(config: AgentTrail::Configuration.new, context: {session_id: "c-1"}).rows_for(call)
+      messages: [], input_tokens: 3, output_tokens: 4, response_text: response_text)
+    AgentTrail::RowBuilder.new(config: config, context: {session_id: "c-1"}).rows_for(call)
   end
 
   after { writer.close(timeout: 5) }
@@ -81,14 +84,41 @@ RSpec.describe AgentTrail::BigQueryWriter do
     expect(rows.last["latency_ms"]).to eq("total_ms" => 1000)
   end
 
-  it "batches rows until the interval, then sends them together" do
-    fast = described_class.new(table: BigQueryFakes::Table.new(service), logger: Logger.new(log), interval: 0.2)
-    fast.call(rows)
-    fast.call(rows)
+  context "with a short interval" do
+    let(:options) { {interval: 0.2} }
 
-    expect(next_request[:rows].size).to eq(4)
-  ensure
-    fast.close(timeout: 5)
+    it "batches rows until the interval, then sends them together" do
+      writer.call(rows)
+      writer.call(rows)
+
+      expect(next_request[:rows].size).to eq(4)
+    end
+  end
+
+  context "with small batches" do
+    let(:options) { {interval: 60, max_rows: 3} }
+
+    it "sends a batch as soon as it is full, without waiting for the interval" do
+      writer.call(rows)
+      writer.call(rows)
+
+      expect(next_request[:rows].size).to eq(3)
+      writer.flush
+      expect(next_request[:rows].size).to eq(1)
+    end
+  end
+
+  context "with a byte limit per request" do
+    let(:options) { {interval: 60, max_bytes: 2_000} }
+
+    it "splits batches so a request stays under it" do
+      3.times { writer.call(rows_for(response_text: "y" * 500)) }
+      writer.close(timeout: 5)
+
+      sizes = Array.new(service.requests.size) { service.requests.pop[:rows].size }
+      expect(sizes.sum).to eq(6)
+      expect(sizes.size).to be > 1
+    end
   end
 
   it "sends what is buffered when closed, and drops rows after that" do
@@ -98,7 +128,54 @@ RSpec.describe AgentTrail::BigQueryWriter do
     expect(service.requests.size).to eq(1)
     writer.call(rows)
     expect(service.requests.size).to eq(1)
-    expect(log.string).to include("dropped rows written after close")
+    expect(log.string).to include("dropped 2 rows: the writer is closed")
+  end
+
+  context "while BigQuery is not answering" do
+    let(:options) { {interval: 0, max_pending_rows: 10} }
+    let(:gate) { Queue.new }
+
+    before do
+      service.reply = lambda do |_rows|
+        gate.pop
+        BigQueryFakes::Response.new(insert_errors: [])
+      end
+    end
+
+    it "holds at most max_pending_rows and drops the rest, logging the count once a minute" do
+      writer.call(rows)
+      next_request # the sender thread is now stuck in BigQuery
+      20.times { writer.call(rows) }
+
+      expect(writer.pending_count).to eq(10)
+      expect(log.string.scan("dropped").size).to eq(1)
+      expect(log.string).to include("dropped 2 rows: BigQuery is not keeping up")
+    ensure
+      30.times { gate << :go }
+    end
+
+    it "gives up on close after the timeout and says how many rows were lost" do
+      writer.call(rows)
+      next_request
+      writer.call(rows)
+      writer.close(timeout: 0.1)
+
+      expect(log.string).to include("dropped 2 rows: close timed out")
+    end
+  end
+
+  it "keeps a row too big for one request, without its text" do
+    writer = described_class.new(table: BigQueryFakes::Table.new(service), logger: Logger.new(log), max_bytes: 10_000)
+    big = rows_for(response_text: "y" * 20_000)
+    writer.call(big)
+    writer.flush
+
+    sent = next_request[:rows].last
+    expect(JSON.parse(sent["content"])).to eq("usage" => {"prompt" => 3, "completion" => 4, "total" => 7})
+    expect(sent["is_truncated"]).to be(true)
+    expect(sent["event_id"]).to eq(big.last["event_id"])
+  ensure
+    writer.close(timeout: 5)
   end
 
   it "logs a failed request without raising or logging the rows" do
@@ -106,7 +183,7 @@ RSpec.describe AgentTrail::BigQueryWriter do
     writer.call(rows)
     writer.close(timeout: 5)
 
-    expect(log.string).to include("could not write to BigQuery: Google::Cloud::PermissionDeniedError: no access")
+    expect(log.string).to include("could not write 2 rows to BigQuery: Google::Cloud::PermissionDeniedError: no access")
     expect(log.string).not_to include(rows.first["event_id"])
   end
 
@@ -121,13 +198,18 @@ RSpec.describe AgentTrail::BigQueryWriter do
     expect(log.string).to include("BigQuery rejected 1 of 2 rows: no such field: foo")
   end
 
-  it "starts a new inserter in a forked process" do
+  it "starts empty, with its own thread, in a forked process" do
     writer.call(rows)
-    first = writer.instance_variable_get(:@inserter)
+    parent_thread = writer.instance_variable_get(:@thread)
     allow(Process).to receive(:pid).and_return(Process.pid + 1)
     writer.call(rows)
 
-    expect(writer.instance_variable_get(:@inserter)).not_to equal(first)
+    expect(writer.pending_count).to eq(2)
+    expect(writer.instance_variable_get(:@thread)).not_to equal(parent_thread)
+  end
+
+  it "rejects options it does not know" do
+    expect { described_class.new(table: Object.new, max_row: 1) }.to raise_error(ArgumentError, /unknown option: max_row/)
   end
 
   it "needs a dataset when it builds the table itself" do

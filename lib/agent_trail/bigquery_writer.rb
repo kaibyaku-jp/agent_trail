@@ -4,108 +4,231 @@ require "json"
 require "logger"
 
 module AgentTrail
-  # A sink that streams agent_events rows to BigQuery with the
-  # google-cloud-bigquery gem's insert_async. Rows are batched and sent from
-  # a background thread, so the request that made the LLM call never waits
+  # A sink that streams agent_events rows to BigQuery. Rows wait in a buffer
+  # and one background thread sends them in batches with Table#insert
+  # (tabledata.insertAll), so the request that made the LLM call never waits
   # for BigQuery, and a failed insert is logged, never raised.
   #
   #   writer = AgentTrail::BigQueryWriter.new
   #   AgentTrail::RubyLLM::Subscriber.subscribe(sink: writer)
   #   at_exit { writer.close }
   #
+  # The buffer is bounded. While BigQuery is slow or down, rows beyond
+  # max_pending_rows are dropped and counted in the log, so an outage costs
+  # log rows, never the app's memory. (The gem's own Table#insert_async
+  # queues batches without a limit, which is why this class does not use it.)
+  #
   # Each row's event_id goes to BigQuery as its insertId, so a batch the
-  # client library sends twice is stored once (best effort, as BigQuery
+  # client library resends is stored once (best effort, as BigQuery
   # documents it).
   class BigQueryWriter
-    # Defaults of Table#insert_async, except a shorter interval: a log row
-    # should show up in seconds, not after the 10 s the gem waits by default.
-    DEFAULT_OPTIONS = {max_rows: 500, max_bytes: 10_000_000, interval: 5, threads: 4}.freeze
+    DEFAULTS = {
+      max_rows: 500,               # rows per insertAll request
+      max_bytes: 5_000_000,        # bytes per request; BigQuery's limit is 10 MB
+      interval: 5,                 # seconds a row may wait for a fuller batch
+      max_pending_rows: 10_000,    # rows held while BigQuery is slow or down
+      timeout: 15,                 # seconds per HTTP request
+      retries: 3                   # retries of rate-limit and backend errors
+    }.freeze
+
+    ROW_OVERHEAD_BYTES = 100
+    DROP_LOG_INTERVAL = 60
+
+    Pending = Struct.new(:row, :insert_id, :bytes)
 
     def initialize(config: AgentTrail.config, logger: nil, table: nil, **options)
       raise ArgumentError, "AgentTrail.config.dataset_id is required" if table.nil? && config.dataset_id.to_s.empty?
+      unknown = options.keys - DEFAULTS.keys
+      raise ArgumentError, "unknown option: #{unknown.join(", ")}" unless unknown.empty?
 
       @config = config
       @logger = logger || Logger.new($stderr, progname: "agent_trail")
       @table = table
-      @options = DEFAULT_OPTIONS.merge(options)
+      @options = DEFAULTS.merge(options)
       @mutex = Mutex.new
-      @inserter = nil
-      @pid = nil
+      @wakeup = ConditionVariable.new
       @closed = false
+      reset_buffer
     end
 
     # Takes the rows the subscriber built. Returns at once.
     def call(rows)
       return if rows.empty?
 
-      inserter = current_inserter
-      return unless inserter
+      pending = rows.map { |row| prepare(row) }
+      @mutex.synchronize do
+        if @closed
+          count_dropped(pending.size, "the writer is closed")
+          return
+        end
+        reset_buffer if @pid != Process.pid # a forked worker starts empty
+        if @buffer.size + pending.size > @options[:max_pending_rows]
+          count_dropped(pending.size, "BigQuery is not keeping up")
+          return
+        end
 
-      inserter.insert(rows.map { |row| encode(row) }, insert_ids: rows.map { |row| row["event_id"] })
+        @oldest_at ||= monotonic_now
+        @buffer.concat(pending)
+        @thread = Thread.new { run } unless @thread&.alive?
+        @wakeup.signal if @buffer.size >= @options[:max_rows]
+      end
     end
 
     # Sends what is buffered now instead of at the next interval.
     def flush
-      @mutex.synchronize { @inserter&.flush }
+      @mutex.synchronize do
+        @flush = true
+        @wakeup.signal
+      end
       self
     end
 
     # Sends what is buffered and waits up to timeout seconds for it. Rows
     # handed in afterwards are dropped. Call it when the process exits.
     def close(timeout: 10)
-      inserter = @mutex.synchronize do
+      thread = @mutex.synchronize do
         @closed = true
-        @inserter
+        @wakeup.signal
+        @thread if @pid == Process.pid
       end
-      inserter&.stop&.wait!(timeout)
+      if thread && !thread.join(timeout)
+        @mutex.synchronize { count_dropped(@buffer.size, "close timed out") unless @buffer.empty? }
+        thread.kill
+      end
       self
+    end
+
+    # Rows waiting to be sent. For monitoring and tests.
+    def pending_count
+      @mutex.synchronize { @buffer.size }
     end
 
     private
 
-    def current_inserter
-      @mutex.synchronize do
-        if @closed
-          @logger.warn("agent_trail dropped rows written after close")
-          return
-        end
-        # A forked worker (Puma, Unicorn) cannot use the parent's thread.
-        if @inserter.nil? || @pid != Process.pid
-          @inserter = table.insert_async(**@options) { |result| report(result) }
-          @pid = Process.pid
-        end
-        @inserter
+    def reset_buffer
+      @buffer = []
+      @oldest_at = nil
+      @flush = false
+      @thread = nil
+      @pid = Process.pid
+      @dropped = 0
+      @dropped_logged_at = nil
+    end
+
+    def run
+      loop do
+        batch = next_batch
+        break unless batch
+
+        send_batch(batch)
       end
+    rescue => e
+      @logger.warn("agent_trail writer stopped: #{e.class}: #{e.message}")
+    end
+
+    # Waits until a batch is due and takes it; nil when closed and empty.
+    def next_batch
+      @mutex.synchronize do
+        loop do
+          if @buffer.empty?
+            return nil if @closed
+            @flush = false
+            @wakeup.wait(@mutex)
+            next
+          end
+
+          wait = @options[:interval] - (monotonic_now - @oldest_at)
+          break if @closed || @flush || wait <= 0 || @buffer.size >= @options[:max_rows]
+
+          @wakeup.wait(@mutex, wait)
+        end
+
+        take_batch
+      end
+    end
+
+    def take_batch
+      bytes = 0
+      count = 0
+      @buffer.each do |pending|
+        break if count == @options[:max_rows]
+        break if count.positive? && bytes + pending.bytes > @options[:max_bytes]
+
+        bytes += pending.bytes
+        count += 1
+      end
+      batch = @buffer.shift(count)
+      @oldest_at = @buffer.empty? ? nil : monotonic_now
+      @flush = false if @buffer.empty?
+      batch
+    end
+
+    def send_batch(batch)
+      response = table.insert(batch.map(&:row), insert_ids: batch.map(&:insert_id))
+      report_rejected(response, batch.size) unless response.success?
+    rescue => e
+      @logger.warn("agent_trail could not write #{batch.size} rows to BigQuery: #{e.class}: #{e.message}")
+    end
+
+    # Logs counts and reasons only: the rows may hold prompts and replies.
+    def report_rejected(response, total)
+      reasons = response.insert_errors.flat_map(&:errors).map { |e| e["message"] }.uniq.first(3)
+      @logger.warn("agent_trail: BigQuery rejected #{response.error_count} of #{total} rows: #{reasons.join("; ")}")
+    end
+
+    # Called with the mutex held. Logs at most once a minute.
+    def count_dropped(count, reason)
+      @dropped += count
+      now = monotonic_now
+      return if @dropped_logged_at && now - @dropped_logged_at < DROP_LOG_INTERVAL
+
+      @logger.warn("agent_trail dropped #{@dropped} rows: #{reason}")
+      @dropped = 0
+      @dropped_logged_at = now
+    end
+
+    # BigQuery's insertAll takes a JSON column as a JSON string.
+    def prepare(row)
+      row = encode(row)
+      bytes = size_of(row)
+      # A row that would not fit in a request loses its text, keeping its
+      # IDs, usage and latency.
+      if bytes > @options[:max_bytes]
+        row = encode(without_text(row))
+        bytes = size_of(row)
+      end
+      Pending.new(row, row["event_id"], bytes)
+    end
+
+    def encode(row)
+      Schema::JSON_COLUMNS.each_with_object(row.dup) do |column, out|
+        value = out[column]
+        out[column] = JSON.generate(value) unless value.nil? || value.is_a?(String)
+      end
+    end
+
+    def without_text(row)
+      content = row["content"] && JSON.parse(row["content"])
+      kept = content.is_a?(Hash) ? content.slice("usage") : {}
+      row.merge("content" => kept.empty? ? nil : kept, "error_message" => nil, "is_truncated" => true)
+    end
+
+    def size_of(row)
+      row.sum(ROW_OVERHEAD_BYTES) { |key, value| key.bytesize + (value.is_a?(String) ? value.bytesize : 16) }
     end
 
     def table
       @table ||= begin
         require "google/cloud/bigquery"
-        Google::Cloud::Bigquery.new(project_id: @config.project_id)
+        Google::Cloud::Bigquery.new(project_id: @config.project_id, timeout: @options[:timeout],
+          retries: @options[:retries])
           .dataset(@config.dataset_id, skip_lookup: true)
           .table(@config.table_id, skip_lookup: true)
       end
     end
 
-    # BigQuery's streaming API takes a JSON column as a JSON string.
-    def encode(row)
-      Schema::JSON_COLUMNS.each_with_object(row.dup) do |column, out|
-        out[column] = JSON.generate(out[column]) unless out[column].nil?
-      end
-    end
-
-    # Runs on the inserter's thread. Logs counts and reasons only: the rows
-    # may hold prompts and replies.
-    def report(result)
-      if result.error?
-        @logger.warn("agent_trail could not write to BigQuery: #{result.error.class}: #{result.error.message}")
-      elsif result.error_count.positive?
-        reasons = result.insert_errors.flat_map(&:errors).map { |e| e["message"] }.uniq.first(3)
-        @logger.warn("agent_trail: BigQuery rejected #{result.error_count} of " \
-                     "#{result.insert_count + result.error_count} rows: #{reasons.join("; ")}")
-      end
-    rescue => e
-      @logger.warn("agent_trail could not report a BigQuery insert: #{e.class}: #{e.message}")
+    def monotonic_now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
   end
 end

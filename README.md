@@ -13,7 +13,13 @@ work for Rails apps as for the official plugins.
 Every [RubyLLM](https://rubyllm.com) chat call becomes two rows in
 `agent_events`: `LLM_REQUEST` and `LLM_RESPONSE` (or `LLM_ERROR`), with
 tokens, latency, model and your session, user and prompt version. Prompt and
-reply text are left out unless you turn `capture_content` on.
+reply text are left out unless you turn `capture_content` on; even then a
+request row keeps only the messages that are new since the model last
+answered, unless you set `content_history = :full`.
+
+Rows are sent from a background thread in batches. If BigQuery is slow or
+down, at most 10,000 rows wait in memory and the rest are dropped, with a
+count in the log: recording never slows down or stops the app.
 
 ## Usage
 
@@ -28,6 +34,9 @@ AgentTrail.configure do |config|
   config.project_id = "my-gcp-project"   # or GOOGLE_CLOUD_PROJECT
   config.dataset_id = "agent_analytics"
   config.enabled = !Rails.env.test?
+  # config.capture_content = true            # store prompt and reply text
+  # config.redact = ->(text) { text.gsub(/\S+@\S+/, "[email]") }
+  # config.sample_rate = 0.1                 # keep 10% of conversations
 end
 ```
 

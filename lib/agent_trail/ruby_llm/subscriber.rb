@@ -35,11 +35,13 @@ module AgentTrail
       # ActiveSupport::Notifications calls this with one argument, the event.
       def call(event)
         return unless @config.enabled
-        return if @config.sample_rate < 1 && @random.rand >= @config.sample_rate
+
+        run = Context.current_run
+        return unless sampled?(run)
 
         context = AgentTrail.current_context
         warn_missing_prompt_version unless context.key?(:prompt_version)
-        rows = RowBuilder.new(config: @config, context: context).rows_for(llm_call(event))
+        rows = RowBuilder.new(config: @config, context: context).rows_for(llm_call(event, run))
         @sink.call(rows)
       rescue => e
         @logger.warn("agent_trail dropped an LLM call: #{e.class}: #{e.message}")
@@ -47,23 +49,28 @@ module AgentTrail
 
       private
 
-      def llm_call(event)
+      # Keeps or drops whole conversations: inside with_context the choice
+      # follows the trace_id, so every call of a trace gets the same answer.
+      # A call outside any block is a trace of its own and is drawn at random.
+      def sampled?(run)
+        rate = @config.sample_rate
+        return true if rate >= 1
+        return false if rate <= 0
+        return @random.rand < rate unless run
+
+        run.trace_id[0, 8].to_i(16) < (rate * 0x1_0000_0000)
+      end
+
+      def llm_call(event, run)
         payload = event.payload
         finished_at = Time.now
         started_at = finished_at - (event.duration / 1000.0)
-        messages = Array(payload[:input_messages])
-        system, others = messages.partition { |m| m.role.to_s == "system" }
         response = payload[:response]
         tokens = payload[:tokens] || response&.tokens
-        run = Context.current_run
-
-        LlmCall.new(
+        call = LlmCall.new(
           model: payload[:response_model] || payload[:model],
           started_at: started_at,
           finished_at: finished_at,
-          system_prompt: system.empty? ? nil : system.map { |m| text_of(m.content) }.join("\n\n"),
-          messages: others.map { |m| {role: m.role, content: text_of(m.content)} },
-          response_text: response && text_of(response.content),
           input_tokens: tokens&.input,
           output_tokens: tokens&.output,
           finish_reason: response.respond_to?(:finish_reason) ? response.finish_reason : nil,
@@ -71,6 +78,21 @@ module AgentTrail
           trace_id: run&.trace_id,
           invocation_id: run&.invocation_id
         )
+        add_text(call, Array(payload[:input_messages]), response) if @config.capture_content
+        call
+      end
+
+      # Only runs with capture_content on: the text is not read otherwise.
+      def add_text(call, messages, response)
+        if @config.content_history == :full
+          system, others = messages.partition { |m| m.role.to_s == "system" }
+          call.system_prompt = system.map { |m| text_of(m.content) }.join("\n\n") unless system.empty?
+        else
+          last_answer = messages.rindex { |m| m.role.to_s == "assistant" }
+          others = messages.drop(last_answer ? last_answer + 1 : 0).reject { |m| m.role.to_s == "system" }
+        end
+        call.messages = others.map { |m| {role: m.role, content: text_of(m.content)} }
+        call.response_text = response && text_of(response.content)
       end
 
       def text_of(content)
