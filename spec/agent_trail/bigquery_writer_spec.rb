@@ -189,6 +189,32 @@ RSpec.describe AgentTrail::BigQueryWriter do
     end
   end
 
+  it "sends from a thread that does not hold the first caller's fiber storage" do
+    Fiber[:agent_trail_spec_probe] = "first request"
+    seen = Queue.new
+    service.reply = lambda do |_rows|
+      seen << Fiber[:agent_trail_spec_probe]
+      BigQueryFakes::Response.new(insert_errors: [])
+    end
+    writer.call(rows)
+    writer.flush
+
+    expect(seen.pop).to be_nil
+  ensure
+    Fiber[:agent_trail_spec_probe] = nil
+  end
+
+  it "sizes a row as the request carries it, with JSON columns escaped again" do
+    quoted = Array.new(2) { rows_for(response_text: '"' * 1_500) }.flatten # each reply about 6 KB once escaped twice
+    writer = described_class.new(table: BigQueryFakes::Table.new(service), logger: Logger.new(log), max_bytes: 10_000)
+    writer.call(quoted)
+    writer.close(timeout: 5)
+
+    sizes = Array.new(service.requests.size) { JSON.generate(service.requests.pop[:rows]).bytesize }
+    expect(sizes.size).to be > 1
+    expect(sizes).to all(be <= 10_000)
+  end
+
   it "keeps a row too big for one request, without its text" do
     writer = described_class.new(table: BigQueryFakes::Table.new(service), logger: Logger.new(log), max_bytes: 10_000)
     big = rows_for(response_text: "y" * 20_000)

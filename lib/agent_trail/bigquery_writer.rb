@@ -74,7 +74,7 @@ module AgentTrail
         @oldest_at ||= monotonic_now
         @buffer.concat(pending)
         @buffered_bytes += bytes
-        @thread = Thread.new { run } unless @thread&.alive?
+        @thread = start_thread unless @thread&.alive?
         @wakeup.signal if @buffer.size >= @options[:max_rows]
       end
     end
@@ -122,6 +122,13 @@ module AgentTrail
       @dropped = 0
       @dropped_reason = nil
       @dropped_logged_at = nil
+    end
+
+    # The thread starts with empty fiber storage. Ruby would otherwise copy
+    # the caller's into it, and the first request's context and agent, with
+    # its whole chat, would live as long as the process.
+    def start_thread
+      Fiber.new(storage: {}) { Thread.new { run } }.resume
     end
 
     def run
@@ -237,8 +244,10 @@ module AgentTrail
       row.merge("content" => kept.empty? ? nil : kept, "error_message" => nil, "is_truncated" => true)
     end
 
+    # The row's size in the insertAll request, where a JSON column is a
+    # string: its quotes and backslashes are escaped once more.
     def size_of(row)
-      row.sum(ROW_OVERHEAD_BYTES) { |key, value| key.bytesize + (value.is_a?(String) ? value.bytesize : 16) }
+      JSON.generate(row).bytesize + ROW_OVERHEAD_BYTES
     end
 
     def table
