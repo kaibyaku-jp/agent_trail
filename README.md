@@ -219,18 +219,25 @@ query in this section against rows agent_trail wrote to real BigQuery
 
 ### Alongside OpenTelemetry
 
-agent_trail does not replace OpenTelemetry tracing, and does not use it. A
-tracing backend such as Cloud Trace shows one request as a timeline, with
-the HTTP and database work around each model call; this table is for SQL
-across many conversations and users, such as cost, error rates and prompt
-versions. Use both if you need both. Like the official plugin, agent_trail
-writes no spans of its own to a tracing backend, so nothing is recorded
-twice.
+agent_trail does not replace OpenTelemetry tracing. A tracing backend such
+as Cloud Trace shows one request as a timeline, with the HTTP and database
+work around each model call; this table is for SQL across many
+conversations and users, such as cost, error rates and prompt versions. Use
+both if you need both. Like the official plugin, agent_trail writes no
+spans of its own, so nothing is recorded twice.
 
-The official plugin takes the trace ID of the active OpenTelemetry span, so
-its rows join to Cloud Trace by `trace_id`. agent_trail does not yet: its
-`trace_id` is its own. To find one conversation in both, put the
-`session_id` you pass to `with_context` on your spans too.
+Like the official plugin, it takes the trace ID of the current
+OpenTelemetry span: when a `with_context` block, or a call or agent run
+outside one, starts inside a span, its rows carry that span's trace ID, so
+a slow request found in Cloud Trace leads to its rows by `trace_id`, and a
+row leads back to its trace. Outside any span, or when the app does not
+load OpenTelemetry, agent_trail makes a trace ID of its own. Jobs enqueued
+inside the block keep the trace ID of the request that enqueued them.
+
+One span holds one trace ID, so every block that starts inside the same
+span shares it; they still have separate `invocation_id`s. `sample_rate`
+follows the trace ID, so it keeps or drops all the blocks of one request
+together.
 
 ## Granting Access
 

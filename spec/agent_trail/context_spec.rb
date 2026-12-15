@@ -215,3 +215,22 @@ RSpec.describe "AgentTrail::Context.current_run" do
     end
   end
 end
+
+RSpec.describe "AgentTrail.with_context inside an OpenTelemetry span" do
+  require "opentelemetry"
+
+  it "takes the span's trace ID, and keeps it in jobs it enqueues" do
+    span_context = OpenTelemetry::Trace::SpanContext.new
+    dumped = nil
+    run = OpenTelemetry::Trace.with_span(OpenTelemetry::Trace.non_recording_span(span_context)) do
+      AgentTrail.with_context(session_id: "c-1") do
+        dumped = AgentTrail::Context.dump
+        AgentTrail::Context.current_run
+      end
+    end
+
+    expect(run.trace_id).to eq(span_context.hex_trace_id)
+    expect(dumped["trace_id"]).to eq(span_context.hex_trace_id)
+    expect(AgentTrail::Context.restore(dumped) { AgentTrail::Context.current_run.trace_id }).to eq(span_context.hex_trace_id)
+  end
+end

@@ -33,6 +33,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `config.credentials` to authenticate to BigQuery with other than the
   Application Default Credentials, and `AgentTrail::EcsCredentials` for
   Workload Identity Federation from AWS ECS and Fargate task roles.
+- Take the trace ID of the current OpenTelemetry span, as the official
+  plugin does, so rows join to the app's traces by `trace_id`; a new one
+  outside any span or without OpenTelemetry.
 
 ### Fixed
 
