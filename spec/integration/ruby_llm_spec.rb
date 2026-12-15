@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "opentelemetry/sdk"
 require "ruby_llm"
 require "stringio"
 require_relative "../support/fake_openai"
@@ -123,5 +124,42 @@ RSpec.describe "agent_trail with the real RubyLLM gem" do
     rows.clear
     ask
     expect(rows.select { |r| r["event_type"] == "LLM_RESPONSE" }.flat_map { |r| r["latency_ms"].keys }).not_to include("time_to_first_token_ms")
+  end
+
+  describe "inside OpenTelemetry spans" do
+    let(:exporter) { OpenTelemetry::SDK::Trace::Export::InMemorySpanExporter.new }
+    let(:tracer) do
+      OpenTelemetry::SDK::Trace::TracerProvider.new.tap { |provider|
+        provider.add_span_processor(OpenTelemetry::SDK::Trace::Export::SimpleSpanProcessor.new(exporter))
+      }.tracer("spec")
+    end
+
+    it "writes every row of a request with the trace ID of the app's span" do
+      tracer.in_span("POST /support") { ask }
+
+      span = exporter.finished_spans.find { |s| s.name == "POST /support" }
+      expect(rows.size).to eq(14)
+      expect(rows.map { |r| r["trace_id"] }.uniq).to eq([span.hex_trace_id])
+    end
+
+    it "gives an agent run outside with_context the span's trace too" do
+      tracer.in_span("SupportJob") { RealRubyLLM::SupportAgent.new.ask("I was charged twice") }
+
+      span = exporter.finished_spans.find { |s| s.name == "SupportJob" }
+      expect(rows.map { |r| r["trace_id"] }.uniq).to eq([span.hex_trace_id])
+      expect(log.string).to include("no prompt_version")
+      log.truncate(0)
+    end
+
+    it "keeps requests in separate spans apart, and makes its own ID outside them" do
+      tracer.in_span("first") { ask }
+      tracer.in_span("second") { ask }
+      ask
+
+      by_span = exporter.finished_spans.to_h { |s| [s.name, s.hex_trace_id] }
+      expect(rows.map { |r| r["trace_id"] }.uniq).to match([by_span["first"], by_span["second"], satisfy { |id|
+        id.match?(/\A\h{32}\z/) && !by_span.value?(id)
+      }])
+    end
   end
 end

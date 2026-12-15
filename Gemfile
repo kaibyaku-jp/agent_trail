@@ -17,3 +17,6 @@ gem "standard", "~> 1.50"
 # The integration specs run the real RubyLLM against a local fake server.
 gem "ruby_llm", "~> 2.2"
 gem "webrick"
+
+# Ids reads the current OpenTelemetry span when the app loads OpenTelemetry.
+gem "opentelemetry-sdk", "~> 1.5"
