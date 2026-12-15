@@ -100,6 +100,7 @@ module AgentTrail
         @mutex.synchronize { count_dropped(@buffer.size, "close timed out") unless @buffer.empty? }
         thread.kill
       end
+      @mutex.synchronize { log_dropped } # what the last minute counted
       self
     end
 
@@ -119,6 +120,7 @@ module AgentTrail
       @thread = nil
       @pid = Process.pid
       @dropped = 0
+      @dropped_reason = nil
       @dropped_logged_at = nil
     end
 
@@ -176,6 +178,10 @@ module AgentTrail
       report_rejected(response, batch.size) unless response.success?
     rescue => e
       @logger.warn("agent_trail could not write #{batch.size} rows to BigQuery: #{e.class}: #{e.message}")
+    ensure
+      # Drops counted since the last log line are reported once their minute
+      # is up, even if nothing is dropped after them.
+      @mutex.synchronize { log_dropped if drop_log_due? }
     end
 
     # Logs counts and reasons only: the rows may hold prompts and replies.
@@ -184,15 +190,25 @@ module AgentTrail
       @logger.warn("agent_trail: BigQuery rejected #{response.error_count} of #{total} rows: #{reasons.join("; ")}")
     end
 
-    # Called with the mutex held. Logs at most once a minute.
+    # Called with the mutex held. Logs at most once a minute; rows counted
+    # in between are logged by the next batch sent after the minute, or by
+    # close.
     def count_dropped(count, reason)
       @dropped += count
-      now = monotonic_now
-      return if @dropped_logged_at && now - @dropped_logged_at < DROP_LOG_INTERVAL
+      @dropped_reason = reason
+      log_dropped if drop_log_due?
+    end
 
-      @logger.warn("agent_trail dropped #{@dropped} rows: #{reason}")
+    def drop_log_due?
+      @dropped.positive? && (@dropped_logged_at.nil? || monotonic_now - @dropped_logged_at >= DROP_LOG_INTERVAL)
+    end
+
+    def log_dropped
+      return if @dropped.zero?
+
+      @logger.warn("agent_trail dropped #{@dropped} rows: #{@dropped_reason}")
       @dropped = 0
-      @dropped_logged_at = now
+      @dropped_logged_at = monotonic_now
     end
 
     # BigQuery's insertAll takes a JSON column as a JSON string.

@@ -169,6 +169,16 @@ RSpec.describe AgentTrail::BigQueryWriter do
       end
     end
 
+    it "logs on close the rows dropped since the last log line" do
+      writer.call(rows)
+      next_request
+      20.times { writer.call(rows) }
+      30.times { gate << :go }
+      writer.close(timeout: 5)
+
+      expect(log.string.scan(/dropped (\d+) rows/).flatten.sum(&:to_i)).to eq(30)
+    end
+
     it "gives up on close after the timeout and says how many rows were lost" do
       writer.call(rows)
       next_request
