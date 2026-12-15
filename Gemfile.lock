@@ -60,8 +60,12 @@ GEM
       logger
     faraday-follow_redirects (0.5.0)
       faraday (>= 1, < 3)
+    faraday-multipart (1.2.0)
+      multipart-post (~> 2.0)
     faraday-net_http (3.5.0)
       net-http (~> 0.5)
+    faraday-retry (2.4.0)
+      faraday (~> 2.0)
     globalid (1.5.0)
       activesupport (>= 6.1)
     google-apis-bigquery_v2 (0.111.0)
@@ -116,11 +120,13 @@ GEM
     loofah (2.25.3)
       crass (~> 1.0.2)
       nokogiri (>= 1.19.5)
+    marcel (2.1.0)
     mini_mime (1.1.5)
     minitest (6.1.0)
       drb (~> 2.0)
       prism (>= 1.5, < 3)
     multi_json (1.21.2)
+    multipart-post (2.4.1)
     net-http (0.11.0)
       net-protocol (>= 0.3.0)
       uri (>= 0.11.1)
@@ -239,6 +245,18 @@ GEM
       rubocop (>= 1.75.0, < 2.0)
       rubocop-ast (>= 1.47.1, < 2.0)
     ruby-progressbar (1.13.0)
+    ruby_llm (2.2.3)
+      base64
+      faraday (>= 1.10.0, != 2.0.0)
+      faraday-multipart (>= 1)
+      faraday-net_http (>= 1)
+      faraday-retry (>= 1)
+      json (< 4)
+      logger
+      marcel (>= 1.0, < 3)
+      schematist (~> 1.1)
+      zeitwerk (~> 2)
+    schematist (1.1.0)
     securerandom (0.4.1)
     signet (0.22.4)
       addressable (~> 2.8)
@@ -268,6 +286,7 @@ GEM
     unicode-emoji (4.3.0)
     uri (1.1.3)
     useragent (0.16.11)
+    webrick (1.9.2)
     zeitwerk (2.8.3)
 
 PLATFORMS
@@ -282,12 +301,15 @@ PLATFORMS
 
 DEPENDENCIES
   activejob (>= 7.1)
+  activesupport (>= 7.1)
   agent_trail!
   irb
   railties (>= 7.1)
   rake
   rspec (~> 3.12)
+  ruby_llm (~> 2.2)
   standard (~> 1.50)
+  webrick
 
 BUNDLED WITH
    2.7.2
