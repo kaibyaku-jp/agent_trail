@@ -35,7 +35,11 @@ RSpec.describe "AgentTrail::Railtie" do
           include AgentTrail::JobContext
         end
 
+        AgentTrail::Context.start_agent("LeftOpen", Object.new)
+        TestApp.executor.wrap {}
+
         puts JSON.generate(
+          agents_cleared: AgentTrail::Context.current_run.nil?,
           job_context: ActiveJob::Base.include?(AgentTrail::JobContext),
           # Rails before 8.1 adds callbacks of its own, for time zone and locale.
           perform_callbacks: ApplicationJob.__callbacks[:perform].count { |c| c.filter.is_a?(Proc) && c.filter.source_location.first.end_with?("agent_trail/job_context.rb") },
@@ -50,10 +54,10 @@ RSpec.describe "AgentTrail::Railtie" do
     end
   end
 
-  it "carries the context into jobs, records RubyLLM calls and adds the task" do
+  it "carries the context into jobs, closes agents left open by a request, records RubyLLM calls and adds the task" do
     result, = boot('AgentTrail.configure { |c| c.project_id = "p"; c.dataset_id = "analytics" }')
 
-    expect(result).to eq(job_context: true, perform_callbacks: 1, listening: true, task: true)
+    expect(result).to eq(agents_cleared: true, job_context: true, perform_callbacks: 1, listening: true, task: true)
   end
 
   it "records nothing in the test environment unless an initializer turns it on" do

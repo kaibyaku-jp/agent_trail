@@ -184,16 +184,31 @@ module AgentTrail
     # Runs the block inside a context that dump produced, so its LLM calls
     # join the same trace and invocation. Anything that does not look like
     # what dump writes is ignored. Without a usable payload the block runs
-    # with no context at all, never with one the thread happened to inherit.
+    # with no context at all, never with one the thread happened to inherit,
+    # and outside any agent the thread happened to inherit. A job run in
+    # the block that enqueued it (perform_now, or the inline adapter) is
+    # part of that block's invocation, so the calls it makes give the block
+    # its INVOCATION_* rows.
     def restore(payload, &)
       run = run_from(payload)
-      return enter(nil, &) unless run
+      return isolated(nil, &) unless run
 
       values = KEYS.filter_map do |key|
         value = payload[key.to_s]
         [key, value] if value.is_a?(String) && value.length <= MAX_VALUE_LENGTH
       end
-      enter(Scope.new(values.to_h.freeze, run, nil), &)
+      outer = live_scope
+      parent = outer if outer && outer.run.invocation_id == run.invocation_id
+      isolated(Scope.new(values.to_h.freeze, run, parent), &)
+    end
+
+    # Forgets the agents this thread is running. An agent's span is closed
+    # when its event finishes, but ActiveSupport::Notifications skips the
+    # finish when another listener's start raises; the Railtie calls this
+    # when each request or job is done, so such a span cannot reach the
+    # next one on the same thread.
+    def clear_agents
+      Fiber[AGENT_KEY] = nil
     end
 
     def run_from(payload)
@@ -223,6 +238,17 @@ module AgentTrail
       span
     end
     private_class_method :live_agent
+
+    def isolated(scope, &)
+      saved_agent = Fiber[AGENT_KEY]
+      Fiber[AGENT_KEY] = nil
+      begin
+        enter(scope, &)
+      ensure
+        Fiber[AGENT_KEY] = saved_agent
+      end
+    end
+    private_class_method :isolated
 
     def enter(scope)
       saved = Fiber[STORAGE_KEY]

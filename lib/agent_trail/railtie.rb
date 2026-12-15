@@ -4,6 +4,7 @@ module AgentTrail
   # Wires agent_trail into a Rails app:
   #
   # - every ActiveJob job carries the with_context values (JobContext);
+  # - each request and job ends with no agent left open on its thread;
   # - after the app's initializers ran, RubyLLM calls are recorded to
   #   BigQuery (AgentTrail.start), unless config.enabled is false, which is
   #   the default in the test environment;
@@ -12,6 +13,10 @@ module AgentTrail
     # Tests never write to BigQuery unless an initializer turns it on.
     initializer "agent_trail.defaults", before: :load_config_initializers do
       AgentTrail.config.enabled = false if Rails.env.test?
+    end
+
+    initializer "agent_trail.executor" do |app|
+      app.executor.to_complete { AgentTrail::Context.clear_agents }
     end
 
     initializer "agent_trail.active_job" do

@@ -27,13 +27,23 @@ module AgentTrail
       end
     end
 
+    # Taken once: when the job is enqueued, or when it runs if it never was
+    # (perform_now). A job read back from the queue without a context keeps
+    # none, whatever context the thread that runs it has.
     def agent_trail_context
-      @agent_trail_context ||= Context.dump
+      return @agent_trail_context if defined?(@agent_trail_context)
+
+      @agent_trail_context = Context.dump
     end
 
+    # A block that enqueues a job gets INVOCATION_* rows even when only the
+    # job makes calls, so the job's rows have their parent.
     def serialize
       payload = agent_trail_context
-      payload ? super.merge(KEY => payload) : super
+      return super unless payload
+
+      Context.record!
+      super.merge(KEY => payload)
     end
 
     def deserialize(job_data)
