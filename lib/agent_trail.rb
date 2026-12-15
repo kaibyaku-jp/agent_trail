@@ -1,6 +1,11 @@
 # frozen_string_literal: true
 
 require_relative "agent_trail/version"
+
+module AgentTrail
+  class Error < StandardError; end
+end
+
 require_relative "agent_trail/configuration"
 require_relative "agent_trail/ids"
 require_relative "agent_trail/context"
@@ -10,11 +15,13 @@ require_relative "agent_trail/row_builder"
 require_relative "agent_trail/ruby_llm/subscriber"
 require_relative "agent_trail/job_context"
 require_relative "agent_trail/bigquery_writer"
+require_relative "agent_trail/table_creator"
+require_relative "agent_trail/railtie" if defined?(Rails::Railtie)
 
 # Records LLM events from Rails apps in the BigQuery Agent Analytics
 # agent_events format. See docs/concept.md for the plan.
 module AgentTrail
-  class Error < StandardError; end
+  @start_mutex = Mutex.new
 
   class << self
     def config
@@ -43,6 +50,42 @@ module AgentTrail
 
     def current_context
       Context.current
+    end
+
+    # Records RubyLLM calls to BigQuery: subscribes a BigQueryWriter and
+    # stops it, sending what is buffered, when the process exits. Rails apps
+    # get this from the Railtie; call it yourself elsewhere. Does nothing
+    # when disabled, when already started, or, with a warning, when no
+    # dataset is set. Returns true when it started.
+    def start(logger: nil)
+      @start_mutex.synchronize do
+        return false if @writer || !config.enabled
+
+        if config.dataset_id.to_s.empty?
+          (logger || Logger.new($stderr)).warn("agent_trail is not recording: set AgentTrail.config.dataset_id")
+          return false
+        end
+
+        @writer = BigQueryWriter.new(config: config, logger: logger)
+        @subscription = RubyLLM::Subscriber.subscribe(sink: @writer, config: config, logger: logger)
+        unless @at_exit_registered
+          at_exit { AgentTrail.stop }
+          @at_exit_registered = true
+        end
+        true
+      end
+    end
+
+    # Stops recording and sends what is buffered, waiting up to timeout
+    # seconds.
+    def stop(timeout: 10)
+      writer = @start_mutex.synchronize do
+        ActiveSupport::Notifications.unsubscribe(@subscription) if @subscription
+        @subscription = nil
+        @writer.tap { @writer = nil }
+      end
+      writer&.close(timeout: timeout)
+      nil
     end
   end
 end

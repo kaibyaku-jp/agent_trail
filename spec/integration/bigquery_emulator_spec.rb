@@ -23,35 +23,23 @@ RSpec.describe AgentTrail::BigQueryWriter, :emulator do
     end
   end
   let(:bigquery) { Google::Cloud::Bigquery.new(project_id: config.project_id) }
+  let(:creator) { AgentTrail::TableCreator.new(config: config, bigquery: bigquery) }
   let(:table) do
-    bigquery.dataset(config.dataset_id).create_table(config.table_id) do |t|
-      t.schema do |s|
-        s.timestamp "timestamp", mode: :required
-        s.string "event_id"
-        s.string "event_type"
-        s.string "agent"
-        s.string "session_id"
-        s.string "invocation_id"
-        s.string "user_id"
-        s.string "trace_id"
-        s.string "span_id"
-        s.string "parent_span_id"
-        s.json "content"
-        s.json "attributes"
-        s.json "latency_ms"
-        s.string "status"
-        s.string "error_message"
-        s.boolean "is_truncated"
-        s.record "content_parts", mode: :repeated do |part|
-          part.string "mime_type"
-          part.string "text"
-          part.integer "part_index"
-        end
-      end
-    end
+    creator.create
+    bigquery.dataset(config.dataset_id).table(config.table_id)
   end
 
   after { table.delete if ENV["BIGQUERY_EMULATOR_HOST"].to_s != "" }
+
+  it "creates the table with the plugin's columns once" do
+    expect(creator.create).to eq(:created)
+    expect(creator.create).to eq(:exists)
+
+    created = bigquery.dataset(config.dataset_id).table(config.table_id)
+    expect(created.schema.fields.map(&:name)).to eq(AgentTrail::Schema::FIELDS.map(&:first))
+    expect(created.schema.field("content").type).to eq("JSON")
+    expect(created.schema.field("content_parts").mode).to eq("REPEATED")
+  end
 
   it "writes one LLM call as two rows that read back with their values" do
     table

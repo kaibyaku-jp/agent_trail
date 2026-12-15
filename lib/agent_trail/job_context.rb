@@ -3,7 +3,8 @@
 module AgentTrail
   # Carries the with_context values and the trace into ActiveJob jobs, so the
   # LLM calls a job makes are recorded as part of the conversation that
-  # enqueued it. Include it in ApplicationJob:
+  # enqueued it. In Rails the Railtie includes it in every job; elsewhere,
+  # include it in your base job class:
   #
   #   class ApplicationJob < ActiveJob::Base
   #     include AgentTrail::JobContext
@@ -17,6 +18,10 @@ module AgentTrail
     KEY = "agent_trail"
 
     def self.included(base)
+      # Rails includes it in ActiveJob::Base; an app that also includes it in
+      # ApplicationJob must not restore the context twice.
+      return if base.superclass.include?(self)
+
       base.around_perform do |job, block|
         Context.restore(job.agent_trail_context) { block.call }
       end
