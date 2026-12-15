@@ -15,3 +15,6 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Stream rows to BigQuery with `insert_async`; failures are logged, never
   raised.
 - `rails agent_trail:create_table`.
+- `content_history` (`:latest` by default, or `:full`) chooses which
+  messages a request row keeps when `capture_content` is on.
+- `sample_rate` keeps or drops whole conversations (traces).

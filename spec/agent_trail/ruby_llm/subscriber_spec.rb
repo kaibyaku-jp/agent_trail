@@ -8,6 +8,13 @@ module RubyLLMFakes
   Message = Struct.new(:role, :content, :tokens, :finish_reason)
   Tokens = Struct.new(:input, :output)
   Content = Struct.new(:text)
+
+  # Content whose text must not be read.
+  class Untouchable
+    def text = raise("read the text")
+
+    def to_s = raise("read the text")
+  end
 end
 
 RSpec.describe AgentTrail::RubyLLM::Subscriber do
@@ -19,12 +26,14 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
 
   after { ActiveSupport::Notifications.unsubscribe(subscription) }
 
-  def chat(model: "claude-sonnet-5-5", reply: "It ships today.", raise_error: nil)
+  def message(role, content) = RubyLLMFakes::Message.new(role: role, content: content)
+
+  def chat(model: "claude-sonnet-5-5", reply: "It ships today.", raise_error: nil, messages: nil)
     payload = {
       model: model,
-      input_messages: [
-        RubyLLMFakes::Message.new(role: :system, content: "You are a support bot."),
-        RubyLLMFakes::Message.new(role: :user, content: RubyLLMFakes::Content.new("Where is my order?"))
+      input_messages: messages || [
+        message(:system, "You are a support bot."),
+        message(:user, RubyLLMFakes::Content.new("Where is my order?"))
       ]
     }
     ActiveSupport::Notifications.instrument("chat.ruby_llm", payload) do |event|
@@ -73,15 +82,55 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     expect(written.first["invocation_id"]).to be_nil
   end
 
-  it "records prompt and reply text, splitting out the system prompt, when capture is on" do
-    config.capture_content = true
-    chat
+  describe "with capture_content on" do
+    let(:history) do
+      [
+        message(:system, "You are a support bot."),
+        message(:user, "Where is my order?"),
+        message(:assistant, "Let me check."),
+        message(:tool, "shipped"),
+        message(:user, "And the invoice?")
+      ]
+    end
 
-    expect(written.first["content"]).to eq(
-      "system_prompt" => "You are a support bot.",
-      "prompt" => [{"role" => "user", "content" => "Where is my order?"}]
-    )
-    expect(written.last["content"]["response"]).to eq("It ships today.")
+    before { config.capture_content = true }
+
+    it "records the prompt and the reply" do
+      chat
+
+      expect(written.first["content"]).to eq("prompt" => [{"role" => "user", "content" => "Where is my order?"}])
+      expect(written.last["content"]["response"]).to eq("It ships today.")
+    end
+
+    it "keeps only what is new since the model last answered, by default" do
+      chat(messages: history)
+
+      expect(written.first["content"]).to eq(
+        "prompt" => [{"role" => "tool", "content" => "shipped"}, {"role" => "user", "content" => "And the invoice?"}]
+      )
+    end
+
+    it "keeps the system prompt and the whole history with content_history :full" do
+      config.content_history = :full
+      chat(messages: history)
+
+      expect(written.first["content"]["system_prompt"]).to eq("You are a support bot.")
+      expect(written.first["content"]["prompt"].map { |m| m["role"] }).to eq(%w[user assistant tool user])
+    end
+
+    it "passes error messages through redact" do
+      config.redact = ->(text) { text.gsub(/\S+@\S+/, "[email]") }
+      expect { chat(raise_error: ArgumentError.new("bad address a@example.com")) }.to raise_error(ArgumentError)
+
+      expect(written.last["error_message"]).to eq("ArgumentError: bad address [email]")
+    end
+  end
+
+  it "does not read message text when capture_content is off" do
+    chat(messages: [message(:user, RubyLLMFakes::Untouchable.new)] * 50)
+
+    expect(written.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE])
+    expect(log.string).not_to include("dropped")
   end
 
   it "writes LLM_ERROR when the call raised, and lets the error reach the app" do
@@ -96,17 +145,47 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     expect(written).to be_empty
   end
 
-  it "keeps or drops a whole call by sample_rate" do
-    config.sample_rate = 0.5
-    sampled = described_class.new(sink: ->(rows) { written.concat(rows) }, config: config, logger: Logger.new(log),
-      random: instance_double(Random, rand: 0.7))
-    sampled.call(ActiveSupport::Notifications::Event.new("chat.ruby_llm", 0.0, 5.0, "id", {model: "m"}))
-    expect(written).to be_empty
+  describe "sample_rate" do
+    def sampled_subscriber(rand)
+      described_class.new(sink: ->(rows) { written.concat(rows) }, config: config, logger: Logger.new(log),
+        random: instance_double(Random, rand: rand))
+    end
 
-    kept = described_class.new(sink: ->(rows) { written.concat(rows) }, config: config, logger: Logger.new(log),
-      random: instance_double(Random, rand: 0.2))
-    kept.call(ActiveSupport::Notifications::Event.new("chat.ruby_llm", 0.0, 5.0, "id", {model: "m"}))
-    expect(written.size).to eq(2)
+    def event = ActiveSupport::Notifications::Event.new("chat.ruby_llm", 0.0, 5.0, "id", {model: "m"})
+
+    before { config.sample_rate = 0.5 }
+
+    it "keeps or drops a whole call outside with_context at random" do
+      sampled_subscriber(0.7).call(event)
+      expect(written).to be_empty
+
+      sampled_subscriber(0.2).call(event)
+      expect(written.size).to eq(2)
+    end
+
+    it "keeps or drops every call of a trace together" do
+      kept_per_trace = Array.new(200) do
+        AgentTrail.with_context(session_id: "c") do
+          3.times { sampled_subscriber(0.0).call(event) }
+          count = written.size
+          written.clear
+          count
+        end
+      end
+
+      expect(kept_per_trace.uniq).to contain_exactly(0, 6)
+      expect(kept_per_trace.count(6)).to be_within(40).of(100)
+    end
+
+    it "keeps everything at 1 and nothing at 0" do
+      config.sample_rate = 0
+      AgentTrail.with_context(session_id: "c") { sampled_subscriber(0.0).call(event) }
+      expect(written).to be_empty
+
+      config.sample_rate = 1
+      AgentTrail.with_context(session_id: "c") { sampled_subscriber(0.99).call(event) }
+      expect(written.size).to eq(2)
+    end
   end
 
   it "warns once when no prompt_version is given" do

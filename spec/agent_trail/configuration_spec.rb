@@ -32,4 +32,16 @@ RSpec.describe AgentTrail::Configuration do
       end
     end
   end
+
+  describe "#content_history=" do
+    it "defaults to :latest and accepts :full" do
+      expect(config.content_history).to eq(:latest)
+      config.content_history = :full
+      expect(config.content_history).to eq(:full)
+    end
+
+    it "rejects anything else" do
+      expect { config.content_history = "full" }.to raise_error(ArgumentError, /content_history/)
+    end
+  end
 end
