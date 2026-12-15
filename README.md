@@ -4,8 +4,10 @@ Every step your agents take, in one table.
 
 agent_trail records what the LLM features of a Rails app do (agent runs,
 model calls, tool calls) to BigQuery, in the `agent_events` format of
-Google's BigQuery Agent Analytics. The tables, views and SQL written for
-the official ADK plugin work on Rails apps unchanged.
+Google's [BigQuery Agent Analytics](https://docs.cloud.google.com/bigquery/docs/bigquery-agent-analytics).
+The tables, views and SQL written for the
+[official ADK plugin](https://adk.dev/integrations/bigquery-agent-analytics/)
+work on Rails apps unchanged.
 
 > **Status:** beta. It has been run against real BigQuery and real RubyLLM,
 > but is not on RubyGems yet, and until 1.0 minor versions may change how
@@ -149,6 +151,86 @@ so it is left out for replies streamed any other way:
 chat.ask(message, &AgentTrail.stream { |chunk| broadcast(chunk.content) })
 ```
 
+
+## Asking Questions
+
+The rows are an ordinary BigQuery table: query it with SQL, or point Looker
+Studio or a notebook at it. The queries below read the table alone, so they
+need none of the official plugin's views; they read the columns the way the
+[official guide](https://adk.dev/integrations/bigquery-agent-analytics/)'s
+own queries do, and that guide has many more. Each reads only the last 7
+days: the table is partitioned by day, so the `timestamp` filter keeps
+BigQuery from scanning, and billing, older partitions.
+
+Tokens by user and model, to see what each user costs (input and output
+tokens are priced differently):
+
+```sql
+SELECT
+  user_id,
+  JSON_VALUE(attributes, '$.model_version') AS model,
+  COUNT(*) AS responses,
+  SUM(CAST(JSON_VALUE(content, '$.usage.prompt') AS INT64)) AS input_tokens,
+  SUM(CAST(JSON_VALUE(content, '$.usage.completion') AS INT64)) AS output_tokens
+FROM `my-gcp-project.agent_analytics.agent_events`
+WHERE event_type = 'LLM_RESPONSE'
+  AND timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+GROUP BY user_id, model
+ORDER BY output_tokens DESC
+```
+
+Prompt versions side by side, to see whether a new prompt fails less, uses
+fewer tokens or answers faster than the old one:
+
+```sql
+SELECT
+  JSON_VALUE(attributes, '$.prompt_version') AS prompt_version,
+  COUNTIF(event_type = 'LLM_RESPONSE') AS responses,
+  COUNTIF(event_type = 'LLM_ERROR') AS errors,
+  AVG(CAST(JSON_VALUE(content, '$.usage.total') AS INT64)) AS avg_tokens,
+  APPROX_QUANTILES(IF(event_type = 'LLM_RESPONSE',
+    CAST(JSON_VALUE(latency_ms, '$.total_ms') AS INT64), NULL), 100)[OFFSET(95)] AS p95_ms
+FROM `my-gcp-project.agent_analytics.agent_events`
+WHERE event_type IN ('LLM_RESPONSE', 'LLM_ERROR')
+  AND timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+GROUP BY prompt_version
+ORDER BY prompt_version
+```
+
+Tools that fail most often, and how long they take:
+
+```sql
+SELECT
+  JSON_VALUE(content, '$.tool') AS tool,
+  COUNT(*) AS calls,
+  COUNTIF(event_type = 'TOOL_ERROR') AS errors,
+  ROUND(SAFE_DIVIDE(COUNTIF(event_type = 'TOOL_ERROR'), COUNT(*)), 3) AS error_rate,
+  AVG(CAST(JSON_VALUE(latency_ms, '$.total_ms') AS INT64)) AS avg_ms
+FROM `my-gcp-project.agent_analytics.agent_events`
+WHERE event_type IN ('TOOL_COMPLETED', 'TOOL_ERROR')
+  AND timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+GROUP BY tool
+ORDER BY errors DESC
+```
+
+These columns are stored even without `capture_content`. A spec runs each
+query in this section against rows agent_trail wrote to real BigQuery
+(`spec/integration/readme_queries_spec.rb`).
+
+### Alongside OpenTelemetry
+
+agent_trail does not replace OpenTelemetry tracing, and does not use it. A
+tracing backend such as Cloud Trace shows one request as a timeline, with
+the HTTP and database work around each model call; this table is for SQL
+across many conversations and users, such as cost, error rates and prompt
+versions. Use both if you need both. Like the official plugin, agent_trail
+writes no spans of its own to a tracing backend, so nothing is recorded
+twice.
+
+The official plugin takes the trace ID of the active OpenTelemetry span, so
+its rows join to Cloud Trace by `trace_id`. agent_trail does not yet: its
+`trace_id` is its own. To find one conversation in both, put the
+`session_id` you pass to `with_context` on your spans too.
 
 ## Granting Access
 
