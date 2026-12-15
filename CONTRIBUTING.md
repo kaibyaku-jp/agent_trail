@@ -26,9 +26,19 @@ bundle exec rake build    # build the gem into pkg/
 bundle exec rspec spec/agent_trail_spec.rb  # one spec file
 ```
 
-CI runs the same commands on Ruby 3.3, 3.4 and 4.0.
+CI runs the same commands on Ruby 3.3, 3.4 and 4.0 with the Rails in
+`Gemfile.lock`, and on Ruby 3.3 with each older Rails in `gemfiles/`:
 
-The specs in `spec/integration` write to
+```sh
+BUNDLE_GEMFILE=gemfiles/rails_7_1.gemfile bundle install
+BUNDLE_GEMFILE=gemfiles/rails_7_1.gemfile bundle exec rspec
+```
+
+`spec/integration/ruby_llm_spec.rb` runs the real RubyLLM gem against a
+local fake of the OpenAI API (`spec/support/fake_openai.rb`), so it needs no
+key or network and runs with the other specs.
+
+The BigQuery specs in `spec/integration` write to
 [bigquery-emulator](https://github.com/goccy/bigquery-emulator) and are
 skipped unless it is running. No Google Cloud account is needed:
 

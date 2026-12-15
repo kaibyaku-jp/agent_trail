@@ -37,7 +37,8 @@ RSpec.describe "AgentTrail::Railtie" do
 
         puts JSON.generate(
           job_context: ActiveJob::Base.include?(AgentTrail::JobContext),
-          perform_callbacks: ApplicationJob.__callbacks[:perform].count,
+          # Rails before 8.1 adds callbacks of its own, for time zone and locale.
+          perform_callbacks: ApplicationJob.__callbacks[:perform].count { |c| c.filter.is_a?(Proc) && c.filter.source_location.first.end_with?("agent_trail/job_context.rb") },
           listening: ActiveSupport::Notifications.notifier.listening?("chat.ruby_llm"),
           task: Rake::Task.task_defined?("agent_trail:create_table")
         )

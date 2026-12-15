@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   test:
-    name: test (${{ matrix.ruby }})
+    name: test (${{ matrix.ruby }}${{ matrix.rails && format(', Rails {0}', matrix.rails) || '' }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,9 +30,17 @@ jobs:
       fail-fast: false
       matrix:
         ruby: ["3.3", "3.4", "4.0"]
+        gemfile: [Gemfile]
+        # Gemfile.lock has the latest Rails; gemfiles/ pin the older ones the
+        # gemspec still allows, tried on the oldest Ruby.
+        include:
+          - {ruby: "3.3", gemfile: gemfiles/rails_7_1.gemfile, rails: "7.1"}
+          - {ruby: "3.3", gemfile: gemfiles/rails_7_2.gemfile, rails: "7.2"}
+          - {ruby: "3.3", gemfile: gemfiles/rails_8_0.gemfile, rails: "8.0"}
     env:
+      BUNDLE_GEMFILE: ${{ matrix.gemfile }}
       # Lint and packaging need to run once, not per Ruby.
-      MAIN: ${{ matrix.ruby == '3.3' }}
+      MAIN: ${{ matrix.ruby == '3.3' && matrix.gemfile == 'Gemfile' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
