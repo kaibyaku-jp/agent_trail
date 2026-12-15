@@ -15,7 +15,7 @@ Gem::Specification.new do |spec|
   spec.metadata["changelog_uri"] = "#{spec.homepage}/blob/main/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  spec.files = Dir.glob(["lib/**/*.rb", "README.md", "LICENSE", "CHANGELOG.md"], base: __dir__)
+  spec.files = Dir.glob(["lib/**/*.rb", "lib/**/*.rake", "README.md", "LICENSE", "CHANGELOG.md"], base: __dir__)
 
   spec.add_dependency "activesupport", ">= 7.1"
   spec.add_dependency "google-cloud-bigquery", "~> 1.50"

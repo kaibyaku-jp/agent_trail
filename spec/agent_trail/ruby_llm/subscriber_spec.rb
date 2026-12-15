@@ -121,12 +121,12 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
 
   it "never lets a failure in the sink reach the app" do
     failing = described_class.new(sink: ->(_) { raise IOError, "disk full" }, config: config, logger: Logger.new(log))
-    ActiveSupport::Notifications.subscribe("chat.ruby_llm", failing)
+    failing_subscription = ActiveSupport::Notifications.subscribe("chat.ruby_llm", failing)
 
     expect { AgentTrail.with_context(prompt_version: "v1") { chat } }.not_to raise_error
     expect(log.string).to include("agent_trail dropped an LLM call: IOError: disk full")
   ensure
-    ActiveSupport::Notifications.unsubscribe(failing)
+    ActiveSupport::Notifications.unsubscribe(failing_subscription)
   end
 
   it "ignores other RubyLLM events" do
