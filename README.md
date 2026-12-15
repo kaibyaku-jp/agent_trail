@@ -10,9 +10,9 @@ The tables, views and SQL written for the
 work on Rails apps unchanged.
 
 > **Status:** beta. It has been run against real BigQuery and real RubyLLM,
-> but is not on RubyGems yet, and until 1.0 minor versions may change how
-> things work; [CHANGELOG.md](CHANGELOG.md) says what changed. The design,
-> in Japanese, is in [docs/concept.md](docs/concept.md).
+> and until 1.0 minor versions may change how things work;
+> [CHANGELOG.md](CHANGELOG.md) says what changed. The design, in Japanese,
+> is in [docs/concept.md](docs/concept.md).
 
 
 ## Features
@@ -89,11 +89,10 @@ with a count in the log: recording never slows down or stops the app.
 
 ## Installation
 
-agent_trail is not on RubyGems; take it from GitHub. Put this in your
-Gemfile:
+Put this in your Gemfile:
 
 ```ruby
-gem "agent_trail", github: "kaibyaku-jp/agent_trail"
+gem "agent_trail"
 ```
 
 In a Rails app that is all the wiring: the Railtie starts recording after

@@ -83,3 +83,15 @@ agent_trail works on one branch, `main`.
   new features raise the minor version, fixes alone the patch version.
   While the version is 0.x, a change that breaks compatibility also raises
   the minor version and is called out in the CHANGELOG.
+
+To release, on `main`:
+
+1. Set `AgentTrail::VERSION` in `lib/agent_trail/version.rb`, and turn
+   `Unreleased` in `CHANGELOG.md` into the version and date, in a pull
+   request.
+2. After it is merged, tag that commit and push the tag:
+   `git tag v0.1.0 && git push origin v0.1.0`.
+
+The `release` workflow then checks that the tag names the version, runs the
+specs and publishes the gem to RubyGems.org through trusted publishing; no
+one holds a RubyGems API key for it.
