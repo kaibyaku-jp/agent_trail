@@ -18,8 +18,8 @@ request row keeps only the messages that are new since the model last
 answered, unless you set `content_history = :full`.
 
 Rows are sent from a background thread in batches. If BigQuery is slow or
-down, at most 10,000 rows wait in memory and the rest are dropped, with a
-count in the log: recording never slows down or stops the app.
+down, at most 10,000 rows or 50 MB wait in memory and the rest are dropped,
+with a count in the log: recording never slows down or stops the app.
 
 ## Usage
 
@@ -33,7 +33,6 @@ gem "agent_trail", github: "kaibyaku-jp/agent_trail"
 AgentTrail.configure do |config|
   config.project_id = "my-gcp-project"   # or GOOGLE_CLOUD_PROJECT
   config.dataset_id = "agent_analytics"
-  config.enabled = !Rails.env.test?
   # config.capture_content = true            # store prompt and reply text
   # config.redact = ->(text) { text.gsub(/\S+@\S+/, "[email]") }
   # config.sample_rate = 0.1                 # keep 10% of conversations
@@ -58,9 +57,25 @@ AgentTrail.with_context(session_id: conversation.id, user_id: current_user.id,
 end
 ```
 
-Credentials come from Application Default Credentials. The app needs
-`roles/bigquery.jobUser` on the project and `roles/bigquery.dataEditor` on
-the dataset.
+Credentials come from Application Default Credentials. Give the app only
+what it needs to write rows: a custom role with `bigquery.tables.updateData`
+on the table. Streaming inserts need no `roles/bigquery.jobUser`, and
+`roles/bigquery.dataEditor` would also let the app read and delete every
+stored prompt. Run `agent_trail:create_table` as a separate identity with
+`roles/bigquery.dataEditor` on the dataset.
+
+## Privacy
+
+- Without `capture_content`, no prompt, reply or exception message is
+  stored: an `LLM_ERROR` row keeps only the exception class.
+- `user_id`, `session_id` and `prompt_version` are stored as given. Pass an
+  opaque ID rather than an email address.
+- Jobs enqueued inside `with_context` carry those values in their serialized
+  data, so they are visible in your queue backend (Redis, Solid Queue) and
+  its dashboards.
+- In the test environment nothing is sent unless an initializer sets
+  `enabled = true`.
+- At exit the app waits up to 10 seconds for buffered rows to be sent.
 
 ## Contributing
 

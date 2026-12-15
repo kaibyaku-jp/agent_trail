@@ -1,48 +1,67 @@
 # frozen_string_literal: true
 
 require "open3"
+require "fileutils"
+require "json"
 require "rbconfig"
+require "tmpdir"
 
 # Boots a minimal Rails app in a child process, so Rails' global state
 # stays out of the other specs.
 RSpec.describe "AgentTrail::Railtie" do
-  def boot(initializer)
-    script = <<~RUBY
-      require "rails"
-      require "active_job/railtie"
-      require "agent_trail"
+  # Boots with the given code as config/initializers/agent_trail.rb, the
+  # way an app configures the gem, in the given Rails environment.
+  def boot(initializer, env: "development")
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p(File.join(root, "config/initializers"))
+      File.write(File.join(root, "config/initializers/agent_trail.rb"), initializer)
+      script = <<~RUBY
+        require "json"
+        require "rails"
+        require "active_job/railtie"
+        require "agent_trail"
 
-      class TestApp < Rails::Application
-        config.root = #{Dir.mktmpdir.inspect}
-        config.eager_load = false
-        config.logger = Logger.new($stderr)
-        config.secret_key_base = "test"
-      end
-      #{initializer}
-      TestApp.initialize!
-      TestApp.load_tasks
+        Rails.env = #{env.inspect}
+        class TestApp < Rails::Application
+          config.root = #{root.inspect}
+          config.eager_load = false
+          config.logger = Logger.new($stderr)
+          config.secret_key_base = "test"
+        end
+        TestApp.initialize!
+        TestApp.load_tasks
 
-      class ApplicationJob < ActiveJob::Base
-        include AgentTrail::JobContext
-      end
+        class ApplicationJob < ActiveJob::Base
+          include AgentTrail::JobContext
+        end
 
-      puts({
-        job_context: ActiveJob::Base.include?(AgentTrail::JobContext),
-        perform_callbacks: ApplicationJob.__callbacks[:perform].count,
-        listening: ActiveSupport::Notifications.notifier.listening?("chat.ruby_llm"),
-        task: Rake::Task.task_defined?("agent_trail:create_table")
-      }.inspect)
-    RUBY
-    out, err, status = Open3.capture3(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script)
-    raise "app failed to boot:\n#{err}" unless status.success?
+        puts JSON.generate(
+          job_context: ActiveJob::Base.include?(AgentTrail::JobContext),
+          perform_callbacks: ApplicationJob.__callbacks[:perform].count,
+          listening: ActiveSupport::Notifications.notifier.listening?("chat.ruby_llm"),
+          task: Rake::Task.task_defined?("agent_trail:create_table")
+        )
+      RUBY
+      out, err, status = Open3.capture3(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script)
+      raise "app failed to boot:\n#{err}" unless status.success?
 
-    [eval(out), err] # standard:disable Security/Eval
+      [JSON.parse(out.lines.last, symbolize_names: true), err]
+    end
   end
 
   it "carries the context into jobs, records RubyLLM calls and adds the task" do
     result, = boot('AgentTrail.configure { |c| c.project_id = "p"; c.dataset_id = "analytics" }')
 
     expect(result).to eq(job_context: true, perform_callbacks: 1, listening: true, task: true)
+  end
+
+  it "records nothing in the test environment unless an initializer turns it on" do
+    result, = boot('AgentTrail.configure { |c| c.dataset_id = "analytics" }', env: "test")
+    expect(result).to include(listening: false)
+
+    result, = boot('AgentTrail.configure { |c| c.project_id = "p"; c.dataset_id = "analytics"; c.enabled = true }',
+      env: "test")
+    expect(result).to include(listening: true)
   end
 
   it "records nothing when disabled in an initializer" do

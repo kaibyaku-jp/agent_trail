@@ -104,11 +104,42 @@ RSpec.describe AgentTrail::JobContext do
     data = adapter.enqueued_jobs.shift
     ActiveJob::Base.execute(data.merge("agent_trail" => {"session_id" => "c-1", "team_id" => "t-1"}))
     ActiveJob::Base.execute(data.merge("agent_trail" => "garbage"))
-    ActiveJob::Base.execute(data.merge("agent_trail" => {"trace_id" => "t" * 32, "invocation_id" => "e-1",
+    ActiveJob::Base.execute(data.merge("agent_trail" => {"trace_id" => "a" * 32, "invocation_id" => "e-1",
                                                          "session_id" => "c-1", "team_id" => "t-1"}))
 
     contexts = AgentTrailRecordingJob.seen.map { |_, context, _| context }
     expect(contexts).to eq([{}, {}, {session_id: "c-1"}])
+  end
+
+  it "ignores a payload whose IDs or values do not look like its own" do
+    AgentTrailRecordingJob.perform_later("a")
+    data = adapter.enqueued_jobs.shift
+    good = {"trace_id" => "a" * 32, "invocation_id" => "e-1"}
+    [
+      good.merge("trace_id" => "not hex"),
+      good.merge("invocation_id" => "e-#{"x" * 100}"),
+      good.merge("trace_id" => ["a" * 32])
+    ].each { |payload| ActiveJob::Base.execute(data.merge("agent_trail" => payload)) }
+    ActiveJob::Base.execute(data.merge("agent_trail" => good.merge("user_id" => "u" * 2000, "session_id" => {"a" => 1})))
+
+    seen = AgentTrailRecordingJob.seen.map { |_, context, run| [context, run&.trace_id] }
+    expect(seen).to eq([[{}, nil], [{}, nil], [{}, nil], [{}, "a" * 32]])
+  end
+
+  it "runs a job without a payload with no context, even on a thread that inherited one" do
+    AgentTrailRecordingJob.perform_later("a")
+    data = adapter.enqueued_jobs.shift
+    worker = nil
+    jobs = Queue.new
+    AgentTrail.with_context(user_id: "alice") do
+      worker = Thread.new { ActiveJob::Base.execute(jobs.pop) }
+    end
+    jobs << data
+    worker.join
+
+    _, context, run = AgentTrailRecordingJob.seen.first
+    expect(context).to eq({})
+    expect(run).to be_nil
   end
 
   it "records the job's LLM calls under the enqueuing conversation's trace" do

@@ -126,4 +126,43 @@ RSpec.describe "AgentTrail::Context.current_run" do
     second = AgentTrail.with_context(session_id: "c-1") { AgentTrail::Context.current_run }
     expect(second.trace_id).not_to eq(first.trace_id)
   end
+
+  describe "threads that outlive the block" do
+    it "see the context while the block runs, and nothing after it ends" do
+      during = Queue.new
+      after = Queue.new
+      go = Queue.new
+      thread = nil
+      AgentTrail.with_context(user_id: "alice") do
+        thread = Thread.new do
+          during << AgentTrail.current_context
+          go.pop
+          after << [AgentTrail.current_context, AgentTrail::Context.current_run]
+        end
+        expect(during.pop).to eq(user_id: "alice")
+      end
+      go << :ok
+      thread.join
+
+      expect(after.pop).to eq([{}, nil])
+    end
+
+    it "fall back to the enclosing block that is still running" do
+      go = Queue.new
+      seen = Queue.new
+      thread = nil
+      AgentTrail.with_context(session_id: "c-1") do
+        AgentTrail.with_context(user_id: "alice") do
+          thread = Thread.new do
+            go.pop
+            seen << AgentTrail.current_context
+          end
+        end
+        go << :ok
+        thread.join
+      end
+
+      expect(seen.pop).to eq(session_id: "c-1")
+    end
+  end
 end

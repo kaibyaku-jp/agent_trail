@@ -18,3 +18,11 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `content_history` (`:latest` by default, or `:full`) chooses which
   messages a request row keeps when `capture_content` is on.
 - `sample_rate` keeps or drops whole conversations (traces).
+
+### Security
+
+- A context no longer outlives its `with_context` block in threads started
+  inside it, so a pooled thread cannot tag later calls with another user.
+  A job without a context runs with none, whatever its thread inherited.
+- Without `capture_content`, `LLM_ERROR` rows keep only the exception class.
+- The writer's buffer is also limited by bytes (`max_pending_bytes`, 50 MB).

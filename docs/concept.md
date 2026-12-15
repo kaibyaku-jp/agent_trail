@@ -128,10 +128,11 @@ Googleの標準の認証の仕組み（Application Default Credentials）に任�
 
 ただし、`googleauth` 1.17.10 は、ECS/Fargateのタスクロールの認証情報に対応していません。そのため、`aws-sdk-core`の`Aws::ECSCredentials`でタスクロールの認証情報を取り、`AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`・`AWS_SESSION_TOKEN`の環境変数に渡す橋渡しが必要です。認証情報には期限があるので、切れる前に取り直して渡し直します。この橋渡しをgemに入れるか、READMEで手順として示すかは、実装のときに決めます。
 
-必要な権限は次の2つに絞ります。
+アプリに渡す権限は、行を書き込むことだけに絞ります。
 
-- プロジェクトに対する`roles/bigquery.jobUser`
-- 書き込むデータセットに対する`roles/bigquery.dataEditor`
+- アプリ：テーブルに対する`bigquery.tables.updateData`だけを持つカスタムロール。ストリーミング挿入はジョブを使わないので、`roles/bigquery.jobUser`は要りません。`roles/bigquery.dataEditor`はテーブルの中身を読み書き・削除できてしまうため、アプリが乗っ取られたときに記録済みの本文がすべて漏れます
+- テーブルを作る人（`agent_trail:create_table`）：データセットに対する`roles/bigquery.dataEditor`。アプリとは別のアカウントで実行します
+- 分析する人：テーブルの読み取り権限と、プロジェクトに対する`roles/bigquery.jobUser`
 
 ### 個人情報は「残さない」が初期値
 
@@ -193,7 +194,7 @@ bin/rails agent_trail:create_table
 | [langfuse-rb](https://rubygems.org/gems/langfuse-rb) | Langfuseへのトレース送信とプロンプト管理 | 行き先がLangfuseなので、BigQueryで業務データやGA4と突き合わせるには別の仕組みが要る |
 | [opentelemetry-instrumentation-ruby\_llm](https://thoughtbot.com/blog/observability-for-your-llm-powered-apps-otel-instrumentation-for-rubyllm) | RubyLLMの呼び出しをOpenTelemetryの生成AI規約で取る | 規約はまだ正式版ではなく、`agent_events`とは形が違う。BigQueryへの変換は別に要る |
 | [opentelemetry-instrumentation-anthropic](https://rubydoc.info/gems/opentelemetry-instrumentation-anthropic/0.2.1/file/README.md) | 公式anthropic gemの呼び出しを取る（コミュニティ保守） | 同上 |
-| [google-cloud-bigquery](https://cloud.google.com/ruby/docs/reference/google-cloud-bigquery/latest/Google-Cloud-Bigquery-Table-AsyncInserter) | BigQueryへの書き込み。`insert_async`でまとめて送れる | 何をどの列に入れるかは利用者が決める必要がある。このgemは内部でこれを使う |
+| [google-cloud-bigquery](https://cloud.google.com/ruby/docs/reference/google-cloud-bigquery/latest/Google-Cloud-Bigquery-Table-AsyncInserter) | BigQueryへの書き込み。`insert_async`でまとめて送れる | 何をどの列に入れるかは利用者が決める必要がある。このgemは内部で`Table#insert`を使う（`insert_async`は障害時に送信待ちが際限なくたまるため、送信待ちの上限は自前で持つ） |
 | [fluent-plugin-bigquery](https://www.rubydoc.info/gems/fluent-plugin-bigquery/0.4.1) | Fluentd経由でBigQueryに送る | アプリから切り離せるが、ログの形を整えるのはアプリ側。このgemの出力先の選択肢にできる |
 
 Google公式にもRuby向けのプラグインはありません。ADKのRuby版が出た場合は、そちらへの移行手順を用意して役目を終えるつもりです。

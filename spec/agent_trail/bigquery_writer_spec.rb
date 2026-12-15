@@ -154,6 +154,21 @@ RSpec.describe AgentTrail::BigQueryWriter do
       30.times { gate << :go }
     end
 
+    context "with a byte limit on the buffer" do
+      let(:options) { {interval: 0, max_pending_bytes: 50_000} }
+
+      it "drops rows once the waiting rows reach it" do
+        writer.call(rows)
+        next_request
+        20.times { writer.call(rows_for(response_text: "y" * 10_000)) }
+
+        expect(writer.pending_count).to be_between(2, 10)
+        expect(log.string).to include("BigQuery is not keeping up")
+      ensure
+        30.times { gate << :go }
+      end
+    end
+
     it "gives up on close after the timeout and says how many rows were lost" do
       writer.call(rows)
       next_request

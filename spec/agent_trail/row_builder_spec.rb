@@ -112,6 +112,16 @@ RSpec.describe AgentTrail::RowBuilder do
       expect(response["content"]["response"]).to eq("It ships today.")
     end
 
+    it "turns bytes that are not UTF-8 into U+FFFD instead of failing the row" do
+      call.response_text = "ok \xE3\x81".b
+      call.messages = [{role: :user, content: "Shift_JIS テキスト".encode("Shift_JIS")}]
+      config.redact = ->(t) { t.gsub(/[xz]/, "y") }
+
+      expect(response["content"]["response"]).to eq("ok \uFFFD")
+      expect(request["content"]["prompt"].first["content"]).to eq("Shift_JIS テキスト")
+      expect(JSON.generate(rows)).to be_a(String)
+    end
+
     it "passes every kept text through redact" do
       config.redact = ->(t) { t.gsub("order", "[x]") }
       expect(request["content"]["prompt"].first["content"]).to eq("Where is my [x]?")
@@ -135,11 +145,22 @@ RSpec.describe AgentTrail::RowBuilder do
       expect(response).to include(
         "event_type" => "LLM_ERROR",
         "status" => "ERROR",
-        "error_message" => "RuntimeError: rate limited",
         "content" => nil,
         "latency_ms" => {"total_ms" => 1250}
       )
       expect(response["span_id"]).to eq(request["span_id"])
+    end
+
+    it "keeps only the exception class, since messages often quote user input" do
+      call.error = RuntimeError.new("rejected: my card is 4111111111111111")
+      expect(response["error_message"]).to eq("RuntimeError")
+    end
+
+    it "keeps the message, redacted, when capture_content is on" do
+      config.capture_content = true
+      config.redact = ->(t) { t.gsub(/\d{12,}/, "[card]") }
+      call.error = RuntimeError.new("rejected: my card is 4111111111111111")
+      expect(response["error_message"]).to eq("RuntimeError: rejected: my card is [card]")
     end
   end
 
