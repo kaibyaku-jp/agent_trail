@@ -141,7 +141,9 @@ module AgentTrail
 
       begin
         enter(scope, &)
-      rescue => error
+      rescue Exception => error # standard:disable Lint/RescueException
+        # Any exception, so a block stopped by Interrupt or a job runner's
+        # shutdown is recorded as an error; it is raised again unchanged.
         raise
       ensure
         finish_invocation(scope, error) if scope.recorded?
