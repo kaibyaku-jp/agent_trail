@@ -51,9 +51,9 @@ not to read them.
 
 * Ruby 3.3, 3.4, 4.0
 
-* Rails (or ActiveSupport) 7.1 or later
+* Rails (or ActiveSupport) 7.1 or later, tested on 7.1, 7.2, 8.0 and 8.1
 
-* RubyLLM 2.2, checked against 2.2.3
+* RubyLLM 2.2, tested against 2.2.3
 
 
 ## What It Records

@@ -4,9 +4,16 @@ source "https://rubygems.org"
 
 gemspec
 
-gem "activejob", ">= 7.1"
-gem "railties", ">= 7.1"
+# gemfiles/*.gemfile set @rails to test an older Rails.
+rails = @rails || ">= 7.1"
+gem "activesupport", rails
+gem "activejob", rails
+gem "railties", rails
 gem "irb"
 gem "rake"
 gem "rspec", "~> 3.12"
 gem "standard", "~> 1.50"
+
+# The integration specs run the real RubyLLM against a local fake server.
+gem "ruby_llm", "~> 2.2"
+gem "webrick"

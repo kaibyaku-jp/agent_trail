@@ -289,11 +289,11 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     end
 
     it "names MCP tools and agents used as tools by their origin" do
-      stub_const("RubyLLM::Tool", Class.new)
-      stub_const("RubyLLM::MCP::Tool", Class.new(RubyLLM::Tool))
-      stub_const("RubyLLM::AgentTool", Class.new(RubyLLM::Tool))
-      tool_call(tool: RubyLLM::MCP::Tool.new)
-      tool_call(tool: RubyLLM::AgentTool.new)
+      # Named stand-ins: the real classes are loaded by the integration specs.
+      mcp_tool = Class.new { def self.name = "RubyLLM::MCP::Tool" }
+      agent_tool = Class.new { def self.name = "RubyLLM::AgentTool" }
+      tool_call(tool: Class.new(mcp_tool).new)
+      tool_call(tool: Class.new(agent_tool).new)
 
       expect(written.values_at(0, 2).map { |r| r["content"]["tool_origin"] }).to eq(%w[MCP SUB_AGENT])
     end
