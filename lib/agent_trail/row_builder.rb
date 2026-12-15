@@ -78,6 +78,38 @@ module AgentTrail
       [starting, finished]
     end
 
+    # An agent run as AGENT_STARTING and AGENT_COMPLETED rows, or
+    # AGENT_ERROR when it raised. Its span is the parent of the calls it made.
+    # The instruction is the agent's system prompt, kept only with
+    # capture_content.
+    def agent_rows(agent)
+      ids = {
+        trace_id: agent.trace_id,
+        span_id: agent.span_id,
+        parent_span_id: agent.parent_span_id,
+        invocation_id: agent.invocation_id
+      }
+      @truncated = false
+      instruction = text(agent.instruction) if @config.capture_content
+      starting = row("AGENT_STARTING", agent.started_at, ids, agent: agent.name,
+        content: instruction && {"text_summary" => instruction},
+        attributes: attributes(
+          "agent_description" => agent.description&.to_s,
+          "model" => agent.model&.to_s,
+          "sub_agents" => Array(agent.sub_agents).empty? ? nil : agent.sub_agents.map(&:to_s)
+        ))
+
+      @truncated = false
+      latency = {"total_ms" => duration_ms(agent)}.compact
+      finished = if agent.error
+        row("AGENT_ERROR", agent.finished_at, ids, agent: agent.name, attributes: attributes({}), latency_ms: latency,
+          status: "ERROR", error_message: error_message(agent.error))
+      else
+        row("AGENT_COMPLETED", agent.finished_at, ids, agent: agent.name, attributes: attributes({}), latency_ms: latency)
+      end
+      [starting, finished]
+    end
+
     private
 
     # The given entries, made safe for a JSON column, when content capture

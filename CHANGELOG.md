@@ -20,6 +20,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `INVOCATION_STARTING` / `INVOCATION_COMPLETED` / `INVOCATION_ERROR`, the
   parent span of its calls.
 - Take the `agent` column from a RubyLLM agent's name when there is one.
+- Record each run of a `RubyLLM::Agent` (RubyLLM's `agent.ruby_llm` event)
+  as `AGENT_STARTING` / `AGENT_COMPLETED` / `AGENT_ERROR`, the parent span of
+  the calls the agent makes; a subagent is a child of the agent that ran it.
 - Record cached and thinking tokens, the offered tools and the model
   settings (temperature, max output tokens), which the official views read.
 - `content_history` (`:latest` by default, or `:full`) chooses which

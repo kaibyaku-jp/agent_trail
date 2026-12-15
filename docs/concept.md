@@ -89,6 +89,7 @@ Rails側でやることは、会話のID・ユーザー・指示書の版を渡�
 | 機能 | 中身 | 入れる時期 |
 | --- | --- | --- |
 | RubyLLMのイベント購読 | `chat.ruby_llm`、`tool_call.ruby_llm`などを受け取り、`LLM_REQUEST`・`LLM_RESPONSE`・`TOOL_STARTING`などに対応づける。`chat.ruby_llm`の1イベントからは、`LLM_REQUEST`と`LLM_RESPONSE`の2行を作る | 最初の版 |
+| エージェント単位の記録 | `agent.ruby_llm`（`RubyLLM::Agent`の実行1回）を受け取り、`AGENT_STARTING`・`AGENT_COMPLETED`（失敗時は`AGENT_ERROR`）を書く。エージェントの中のモデル呼び出しとツール呼び出しはその子、サブエージェントは呼んだエージェントの子にする。子の行を書く時点で親が決まっている必要があるため、このイベントだけは開始時と終了時の両方で受け取る | 実装済み |
 | スキーマ変換 | セッションID・ユーザーID・トークン数・所要時間・成否を`agent_events`の各列に入れる。所要時間の`latency_ms`は数値ではなくJSONで、`total_ms`と`time_to_first_token_ms`を持つ | 最初の版 |
 | ActiveJobへの文脈の引き継ぎ | `with_context`で渡したセッションID・ユーザーID・`prompt_version`・トレースの情報を、そのブロックの中で積んだジョブに引き継ぐ。ジョブの中のLLM呼び出しも同じ会話の行として残る | 最初の版 |
 | 計測のID管理 | `trace_id`・`span_id`・`parent_span_id`を振り、実行の親子関係を残す。`event_id`は再送しても変わらない値にする | 最初の版 |

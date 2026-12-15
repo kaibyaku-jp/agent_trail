@@ -26,6 +26,13 @@ module AgentTrail
     :trace_id, :parent_span_id, :invocation_id, :agent
   )
 
+  # One run of an agent: RubyLLM's agent.ruby_llm event. instruction is the
+  # agent's system prompt; sub_agents names the agents it can hand work to.
+  AgentRun = Struct.new(
+    :name, :description, :model, :instruction, :sub_agents, :started_at, :finished_at, :error,
+    :trace_id, :span_id, :parent_span_id, :invocation_id
+  )
+
   # One outermost with_context block that recorded at least one call.
   Invocation = Struct.new(:trace_id, :span_id, :invocation_id, :started_at, :finished_at, :error)
 end

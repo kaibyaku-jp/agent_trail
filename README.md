@@ -16,12 +16,16 @@ Rows in `agent_events`, as the ADK plugin writes them:
 |---|---|
 | A [RubyLLM](https://rubyllm.com) model call | `LLM_REQUEST`, then `LLM_RESPONSE` or `LLM_ERROR` |
 | A tool call | `TOOL_STARTING`, then `TOOL_COMPLETED` or `TOOL_ERROR` |
+| A run of a `RubyLLM::Agent` | `AGENT_STARTING`, then `AGENT_COMPLETED` or `AGENT_ERROR` |
 | A `with_context` block that made calls | `INVOCATION_STARTING`, then `INVOCATION_COMPLETED` or `INVOCATION_ERROR` |
 
 Each pair shares a span. The calls made in a `with_context` block share its
-trace, and the block's invocation span is their parent. Rows carry tokens,
-latency, model, the RubyLLM agent's name and your session, user and prompt
-version.
+trace, and the block's invocation span is their parent. An agent's span sits
+between them: the calls an agent makes are its children, and a subagent
+(an agent given to another as a tool) is a child of the agent that ran it.
+An agent run outside `with_context` is a trace of its own. Rows carry tokens,
+latency, model, the agent's name, description and subagents, and your
+session, user and prompt version.
 
 Prompt and reply text, tool arguments and tool results are left out unless
 you turn `capture_content` on; even then a request row keeps only the
@@ -88,6 +92,14 @@ bq add-iam-policy-binding \
 A new grant can take a few minutes to reach every BigQuery server; until
 then some inserts fail with `bigquery.tables.get denied`, and the writer
 logs them.
+
+Outside Google Cloud, use [Workload Identity Federation](https://cloud.google.com/iam/docs/workload-identity-federation)
+rather than a service account key: point `GOOGLE_APPLICATION_CREDENTIALS` at
+the credential configuration file it gives you, which holds no secret. On
+AWS, googleauth (1.17) reads AWS credentials from the `AWS_ACCESS_KEY_ID`
+environment variables or the EC2 instance metadata server only; it does not
+read the credentials of an ECS task role, so on ECS and Fargate this does
+not work yet.
 
 ## Privacy
 
