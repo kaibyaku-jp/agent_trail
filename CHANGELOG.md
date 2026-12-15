@@ -30,6 +30,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `content_history` (`:latest` by default, or `:full`) chooses which
   messages a request row keeps when `capture_content` is on.
 - `sample_rate` keeps or drops whole conversations (traces).
+- `config.credentials` to authenticate to BigQuery with other than the
+  Application Default Credentials, and `AgentTrail::EcsCredentials` for
+  Workload Identity Federation from AWS ECS and Fargate task roles.
 
 ### Fixed
 

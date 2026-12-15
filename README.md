@@ -177,11 +177,23 @@ logs them.
 
 Use [Workload Identity Federation](https://cloud.google.com/iam/docs/workload-identity-federation)
 rather than a service account key: point `GOOGLE_APPLICATION_CREDENTIALS` at
-the credential configuration file it gives you, which holds no secret. On
-AWS, googleauth (1.17) reads AWS credentials from the `AWS_ACCESS_KEY_ID`
-environment variables or the EC2 instance metadata server only; it does not
-read the credentials of an ECS task role, so on ECS and Fargate this does
-not work yet.
+the credential configuration file it gives you, which holds no secret.
+
+On AWS ECS and Fargate, that alone is not enough: googleauth (1.17) reads AWS
+credentials from the `AWS_ACCESS_KEY_ID` environment variables or the EC2
+instance metadata server only, not from the task role. Load the file with
+`AgentTrail::EcsCredentials`, which reads the task role's credentials from
+the container credentials endpoint as the AWS SDKs do (EKS Pod Identity
+too):
+
+```ruby
+AgentTrail.configure do |c|
+  c.credentials = AgentTrail::EcsCredentials.load("config/gcp-wif.json")
+end
+```
+
+`config.credentials` takes any credentials google-cloud-bigquery accepts,
+when agent_trail should not use the app's Application Default Credentials.
 
 
 ## Privacy

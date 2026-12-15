@@ -44,4 +44,36 @@ RSpec.describe AgentTrail::Configuration do
       expect { config.content_history = "full" }.to raise_error(ArgumentError, /content_history/)
     end
   end
+
+  describe "#credentials" do
+    let(:config) do
+      described_class.new.tap do |c|
+        c.project_id = "p"
+        c.dataset_id = "analytics"
+        c.credentials = credentials
+      end
+    end
+    let(:credentials) { Object.new }
+    let(:bigquery) { double("bigquery", project_id: "p") }
+
+    before do
+      require "google/cloud/bigquery"
+      allow(Google::Cloud::Bigquery).to receive(:new).and_return(bigquery)
+    end
+
+    it "is nil by default, for Application Default Credentials" do
+      expect(described_class.new.credentials).to be_nil
+    end
+
+    it "reaches the BigQuery client of the writer and of the table creator" do
+      allow(bigquery).to receive_message_chain(:dataset, :table)
+      writer = AgentTrail::BigQueryWriter.new(config: config, logger: Logger.new(File::NULL))
+      writer.send(:table)
+      AgentTrail::TableCreator.new(config: config).full_table_id
+
+      expect(Google::Cloud::Bigquery).to have_received(:new).with(hash_including(credentials: credentials)).twice
+    ensure
+      writer&.close(timeout: 1)
+    end
+  end
 end
