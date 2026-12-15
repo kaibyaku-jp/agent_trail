@@ -1,0 +1,47 @@
+name: release
+
+# Publishes the gem to RubyGems.org when a v* tag is pushed, through trusted
+# publishing: RubyGems.org trusts this workflow's OIDC token, so no API key
+# is stored anywhere. The first push of a new gem goes through a pending
+# trusted publisher, which needs the owning account's ID in the
+# RUBYGEMS_OWNER_ID repository variable; later releases ignore it.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: rubygems
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "3.4"
+      # No cache: a release installs from Gemfile.lock afresh, so nothing a
+      # cache holds can end up in the published gem.
+      - run: bundle install
+      - name: Check the tag names the gem's version
+        run: |
+          version="$(ruby -Ilib -ragent_trail/version -e 'print AgentTrail::VERSION')"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match AgentTrail::VERSION ${version}"
+            exit 1
+          fi
+      - run: bundle exec rake
+      - run: gem build agent_trail.gemspec
+      - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          owner: ${{ vars.RUBYGEMS_OWNER_ID }}
+      - run: gem push "agent_trail-${GITHUB_REF_NAME#v}.gem"
