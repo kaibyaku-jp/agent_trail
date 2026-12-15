@@ -115,7 +115,11 @@ module AgentTrail
       row(
         "LLM_REQUEST", call.started_at, ids, agent: call.agent,
         content: content,
-        attributes: attributes("model" => call.model)
+        attributes: attributes(
+          "model" => call.model,
+          "tools" => (call.tools.nil? || call.tools.empty?) ? nil : call.tools.map(&:to_s),
+          "llm_config" => (call.llm_config.nil? || call.llm_config.empty?) ? nil : call.llm_config
+        )
       )
     end
 
@@ -129,7 +133,9 @@ module AgentTrail
       usage_metadata = {
         "prompt_token_count" => call.input_tokens,
         "candidates_token_count" => call.output_tokens,
-        "total_token_count" => total_tokens(call)
+        "total_token_count" => total_tokens(call),
+        "cached_content_token_count" => call.cached_tokens,
+        "thoughts_token_count" => call.thinking_tokens
       }.compact
 
       row(

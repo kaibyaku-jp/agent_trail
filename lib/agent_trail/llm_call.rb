@@ -5,11 +5,17 @@ module AgentTrail
   # saw it. Times are Time objects; token counts may be nil when the
   # provider does not report them. error is the exception or message when
   # the call failed. agent overrides config.agent_name for this call.
+  #
+  # input_tokens counts the whole prompt, cached tokens included, as the
+  # ADK plugin's prompt_token_count does; cached_tokens is the part served
+  # from the provider's prompt cache. tools lists the tool names offered to
+  # the model; llm_config holds settings such as temperature.
   LlmCall = Struct.new(
     :model, :started_at, :finished_at, :time_to_first_token_ms,
     :system_prompt, :messages, :response_text,
     :input_tokens, :output_tokens, :finish_reason, :error,
-    :trace_id, :parent_span_id, :invocation_id, :agent
+    :trace_id, :parent_span_id, :invocation_id, :agent,
+    :cached_tokens, :thinking_tokens, :tools, :llm_config
   )
 
   # One finished tool call. origin is the ADK tool_origin: LOCAL, MCP or

@@ -20,9 +20,17 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `INVOCATION_STARTING` / `INVOCATION_COMPLETED` / `INVOCATION_ERROR`, the
   parent span of its calls.
 - Take the `agent` column from a RubyLLM agent's name when there is one.
+- Record cached and thinking tokens, the offered tools and the model
+  settings (temperature, max output tokens), which the official views read.
 - `content_history` (`:latest` by default, or `:full`) chooses which
   messages a request row keeps when `capture_content` is on.
 - `sample_rate` keeps or drops whole conversations (traces).
+
+### Fixed
+
+- The prompt token count now includes tokens served from the prompt cache,
+  as the ADK plugin's does. RubyLLM reports only uncached input, so prompt
+  counts and cache hit rates were too low for apps that use caching.
 
 ### Security
 
