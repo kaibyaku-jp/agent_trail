@@ -1,14 +1,62 @@
 # agent_trail [![CI](https://github.com/kaibyaku-jp/agent_trail/actions/workflows/ci.yml/badge.svg)](https://github.com/kaibyaku-jp/agent_trail/actions/workflows/ci.yml)
 
-A Rails logger that writes LLM events in a format compatible with the
-BigQuery Agent Analytics `agent_events` schema, so the same tables and SQL
-work for Rails apps as for the official plugins.
+Every step your agents take, in one table.
 
-> **Status:** early development. The gem is not on RubyGems yet and has not
-> been tried against real BigQuery. The plan, in Japanese, is in
-> [docs/concept.md](docs/concept.md).
+agent_trail records what the LLM features of a Rails app do (agent runs,
+model calls, tool calls) to BigQuery, in the `agent_events` format of
+Google's BigQuery Agent Analytics. The tables, views and SQL written for
+the official ADK plugin work on Rails apps unchanged.
 
-## What it records
+> **Status:** beta. It has been run against real BigQuery and real RubyLLM,
+> but is not on RubyGems yet, and until 1.0 minor versions may change how
+> things work; [CHANGELOG.md](CHANGELOG.md) says what changed. The design,
+> in Japanese, is in [docs/concept.md](docs/concept.md).
+
+
+## Features
+
+### Same Table as the Official Plugin
+
+The same columns, partitioning and clustering as the ADK plugin's
+`agent_events`, so its views and dashboards read Rails apps' rows too:
+tokens (cached and thinking included), latency, time to first token,
+model, tools and errors.
+
+### Agents, Not Just Calls
+
+A conversation, the agents in it, their subagents and every model and tool
+call are spans of one trace, so you can see which agent was slow, failed or
+cost the most.
+
+### Hooks In, Changes Nothing
+
+It listens to RubyLLM's ActiveSupport::Notifications events, with no
+patches to RubyLLM or Rails. Your code changes only where you name a
+session, user or prompt version, and jobs enqueued inside carry them along.
+
+### Never Slows the App
+
+Rows go to BigQuery from a background thread, in batches. If BigQuery is
+slow or down, a bounded buffer fills and the rest is dropped and counted:
+recording never blocks or raises.
+
+### Private by Default
+
+Prompts, replies, tool arguments and error messages are left out unless you
+turn `capture_content` on, and the app needs only permission to write rows,
+not to read them.
+
+
+## Supported Versions
+
+* Ruby 3.3, 3.4, 4.0
+
+* Rails (or ActiveSupport) 7.1 or later
+
+* RubyLLM 2.2, checked against 2.2.3
+
+
+## What It Records
 
 Rows in `agent_events`, as the ADK plugin writes them:
 
@@ -36,12 +84,27 @@ Rows are sent from a background thread in batches. If BigQuery is slow or
 down, at most 10,000 rows or 50 MB wait in memory and the rest are dropped,
 with a count in the log: recording never slows down or stops the app.
 
-## Usage
+
+## Installation
+
+agent_trail is not on RubyGems; take it from GitHub. Put this in your
+Gemfile:
 
 ```ruby
-# Gemfile
 gem "agent_trail", github: "kaibyaku-jp/agent_trail"
 ```
+
+In a Rails app that is all the wiring: the Railtie starts recording after
+the app boots, and RubyLLM's own Railtie sends its events through
+ActiveSupport::Notifications. Elsewhere, do both yourself, after the
+configuration below:
+
+```ruby
+RubyLLM.config.instrumenter = ActiveSupport::Notifications
+AgentTrail.start
+```
+
+Then configure it:
 
 ```ruby
 # config/initializers/agent_trail.rb
@@ -62,6 +125,9 @@ bq mk --dataset --location=US my-gcp-project:agent_analytics
 bin/rails agent_trail:create_table
 ```
 
+
+## Recording Conversations
+
 Tie calls to a conversation:
 
 ```ruby
@@ -72,6 +138,8 @@ AgentTrail.with_context(session_id: conversation.id, user_id: current_user.id,
 end
 ```
 
+### Time to First Token
+
 To record how long the model took to send its first chunk
 (`time_to_first_token_ms`, the `ttft_ms` of the official views), wrap your
 streaming block with `AgentTrail.stream`. RubyLLM does not report this time,
@@ -80,6 +148,9 @@ so it is left out for replies streamed any other way:
 ```ruby
 chat.ask(message, &AgentTrail.stream { |chunk| broadcast(chunk.content) })
 ```
+
+
+## Granting Access
 
 Credentials come from Application Default Credentials. Give the app only
 what it needs to write rows: a custom role with `bigquery.tables.updateData`
@@ -102,13 +173,16 @@ A new grant can take a few minutes to reach every BigQuery server; until
 then some inserts fail with `bigquery.tables.get denied`, and the writer
 logs them.
 
-Outside Google Cloud, use [Workload Identity Federation](https://cloud.google.com/iam/docs/workload-identity-federation)
+### Outside Google Cloud
+
+Use [Workload Identity Federation](https://cloud.google.com/iam/docs/workload-identity-federation)
 rather than a service account key: point `GOOGLE_APPLICATION_CREDENTIALS` at
 the credential configuration file it gives you, which holds no secret. On
 AWS, googleauth (1.17) reads AWS credentials from the `AWS_ACCESS_KEY_ID`
 environment variables or the EC2 instance metadata server only; it does not
 read the credentials of an ECS task role, so on ECS and Fargate this does
 not work yet.
+
 
 ## Privacy
 
@@ -123,13 +197,27 @@ not work yet.
   `enabled = true`.
 - At exit the app waits up to 10 seconds for buffered rows to be sent.
 
-## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security issues as
-described in [SECURITY.md](SECURITY.md).
+## Questions, Feedback
 
-## License
+Open an issue on GitHub. Report security problems privately as described in
+[SECURITY.md](SECURITY.md).
 
-Released under the [MIT License](LICENSE).
+
+## Contributing to agent_trail
+
+Fork, fix, then send a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) has the
+details.
+
+```sh
+% nix develop          # or use Ruby 3.3+ without Nix
+% bundle install
+% bundle exec rake
+```
+
+
+## Copyright
+
+Copyright (c) 2026- KAIBYAKU K.K. Released under the [MIT License](LICENSE).
 
 BigQuery is a trademark of Google LLC. This project is not affiliated with or endorsed by Google.
