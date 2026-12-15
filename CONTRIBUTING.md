@@ -3,17 +3,20 @@
 Thank you for helping with agent_trail. Bug reports, ideas and pull requests
 are all welcome.
 
-agent_trail is at the concept stage: [docs/concept.md](docs/concept.md)
-describes what it is meant to do. Discussion of the design in issues is as
-welcome as code.
+[docs/concept.md](docs/concept.md) (in Japanese) describes what agent_trail
+is meant to do and why. Discussion of the design in issues is as welcome as
+code.
 
 ## Setting up
 
-Use Ruby 3.3 or later.
+The repository has a Nix flake with the Ruby and Bundler used in development:
 
 ```sh
-bin/setup   # or: bundle install
+nix develop   # or `direnv allow` if you use direnv
+bundle install
 ```
+
+Without Nix, use Ruby 3.3 or later and run `bin/setup`.
 
 ## Running the checks
 
