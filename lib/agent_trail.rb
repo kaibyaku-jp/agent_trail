@@ -17,6 +17,7 @@ require_relative "agent_trail/ruby_llm/subscriber"
 require_relative "agent_trail/job_context"
 require_relative "agent_trail/bigquery_writer"
 require_relative "agent_trail/table_creator"
+require_relative "agent_trail/ecs_credentials"
 require_relative "agent_trail/railtie" if defined?(Rails::Railtie)
 
 # Records LLM events from Rails apps in the BigQuery Agent Analytics

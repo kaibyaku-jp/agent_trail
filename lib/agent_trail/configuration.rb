@@ -5,12 +5,19 @@ module AgentTrail
   # out of the log, so recording content has to be turned on on purpose.
   class Configuration
     attr_accessor :project_id, :dataset_id, :table_id, :agent_name, :capture_content, :redact, :enabled
+
+    # What to authenticate to BigQuery with, passed to google-cloud-bigquery
+    # as it is: a Google::Auth credentials object, or the path to a credential
+    # file. nil, the default, uses Application Default Credentials. On AWS
+    # ECS, use AgentTrail::EcsCredentials.load.
+    attr_accessor :credentials
     attr_reader :sample_rate, :content_history
 
     CONTENT_HISTORY = %i[latest full].freeze
 
     def initialize
       @project_id = nil
+      @credentials = nil
       @dataset_id = nil
       @table_id = "agent_events"
       @agent_name = nil

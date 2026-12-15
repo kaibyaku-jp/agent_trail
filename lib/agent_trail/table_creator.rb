@@ -48,7 +48,7 @@ module AgentTrail
         raise ArgumentError, "AgentTrail.config.dataset_id is required" if @config.dataset_id.to_s.empty?
 
         require "google/cloud/bigquery"
-        Google::Cloud::Bigquery.new(project_id: @config.project_id)
+        Google::Cloud::Bigquery.new(project_id: @config.project_id, credentials: @config.credentials)
       end
     end
 

@@ -228,8 +228,8 @@ module AgentTrail
     def table
       @table ||= begin
         require "google/cloud/bigquery"
-        Google::Cloud::Bigquery.new(project_id: @config.project_id, timeout: @options[:timeout],
-          retries: @options[:retries])
+        Google::Cloud::Bigquery.new(project_id: @config.project_id, credentials: @config.credentials,
+          timeout: @options[:timeout], retries: @options[:retries])
           .dataset(@config.dataset_id, skip_lookup: true)
           .table(@config.table_id, skip_lookup: true)
       end
