@@ -10,12 +10,23 @@ work for Rails apps as for the official plugins.
 
 ## What it records
 
-Every [RubyLLM](https://rubyllm.com) chat call becomes two rows in
-`agent_events`: `LLM_REQUEST` and `LLM_RESPONSE` (or `LLM_ERROR`), with
-tokens, latency, model and your session, user and prompt version. Prompt and
-reply text are left out unless you turn `capture_content` on; even then a
-request row keeps only the messages that are new since the model last
-answered, unless you set `content_history = :full`.
+Rows in `agent_events`, as the ADK plugin writes them:
+
+| What happened | Rows |
+|---|---|
+| A [RubyLLM](https://rubyllm.com) model call | `LLM_REQUEST`, then `LLM_RESPONSE` or `LLM_ERROR` |
+| A tool call | `TOOL_STARTING`, then `TOOL_COMPLETED` or `TOOL_ERROR` |
+| A `with_context` block that made calls | `INVOCATION_STARTING`, then `INVOCATION_COMPLETED` or `INVOCATION_ERROR` |
+
+Each pair shares a span. The calls made in a `with_context` block share its
+trace, and the block's invocation span is their parent. Rows carry tokens,
+latency, model, the RubyLLM agent's name and your session, user and prompt
+version.
+
+Prompt and reply text, tool arguments and tool results are left out unless
+you turn `capture_content` on; even then a request row keeps only the
+messages that are new since the model last answered, unless you set
+`content_history = :full`.
 
 Rows are sent from a background thread in batches. If BigQuery is slow or
 down, at most 10,000 rows or 50 MB wait in memory and the rest are dropped,

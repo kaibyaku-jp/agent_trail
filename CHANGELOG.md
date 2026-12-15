@@ -15,6 +15,11 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Stream rows to BigQuery with `insert_async`; failures are logged, never
   raised.
 - `rails agent_trail:create_table`.
+- Record RubyLLM tool calls as `TOOL_STARTING` / `TOOL_COMPLETED` /
+  `TOOL_ERROR` rows, and each `with_context` block that made calls as
+  `INVOCATION_STARTING` / `INVOCATION_COMPLETED` / `INVOCATION_ERROR`, the
+  parent span of its calls.
+- Take the `agent` column from a RubyLLM agent's name when there is one.
 - `content_history` (`:latest` by default, or `:full`) chooses which
   messages a request row keeps when `capture_content` is on.
 - `sample_rate` keeps or drops whole conversations (traces).

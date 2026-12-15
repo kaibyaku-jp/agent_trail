@@ -165,4 +165,53 @@ RSpec.describe "AgentTrail::Context.current_run" do
       expect(seen.pop).to eq(session_id: "c-1")
     end
   end
+
+  describe "invocations" do
+    def invocations
+      events = []
+      subscription = ActiveSupport::Notifications.subscribe("invocation.agent_trail") { |*, payload| events << payload }
+      yield
+      events
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscription)
+    end
+
+    it "reports an outermost block that recorded a call, with its span and times" do
+      run = nil
+      events = invocations do
+        AgentTrail.with_context(session_id: "c-1") do
+          run = AgentTrail::Context.current_run
+          AgentTrail::Context.record!
+        end
+      end
+
+      invocation = events.first[:invocation]
+      expect(events.size).to eq(1)
+      expect(invocation.span_id).to eq(run.span_id).and match(/\A\h{16}\z/)
+      expect(invocation.finished_at).to be >= invocation.started_at
+      expect(events.first[:context]).to eq(session_id: "c-1")
+    end
+
+    it "keeps the block's own error when a subscriber fails" do
+      failing = ActiveSupport::Notifications.subscribe("invocation.agent_trail") { raise IOError }
+      expect do
+        AgentTrail.with_context(session_id: "c-1") do
+          AgentTrail::Context.record!
+          raise KeyError
+        end
+      end.to raise_error(KeyError)
+      expect(AgentTrail.with_context(session_id: "c-1") { AgentTrail::Context.record! && :ok }).to eq(:ok)
+    ensure
+      ActiveSupport::Notifications.unsubscribe(failing)
+    end
+
+    it "carries the invocation span through dump, and drops one that does not look like a span" do
+      payload = AgentTrail.with_context(session_id: "c-1") { AgentTrail::Context.dump }
+      expect(payload["span_id"]).to match(/\A\h{16}\z/)
+
+      run = AgentTrail::Context.restore(payload.merge("span_id" => "nope")) { AgentTrail::Context.current_run }
+      expect(run.trace_id).to eq(payload["trace_id"])
+      expect(run.span_id).to be_nil
+    end
+  end
 end

@@ -6,22 +6,31 @@ require "logger"
 
 module AgentTrail
   module RubyLLM
-    # Listens to RubyLLM's chat.ruby_llm events, which RubyLLM sends through
-    # ActiveSupport::Notifications in Rails, and hands each finished model
-    # call to the sink as agent_events rows. Checked against RubyLLM 2.2.3.
+    # Listens to RubyLLM's events, which RubyLLM sends through
+    # ActiveSupport::Notifications in Rails, and hands agent_events rows to
+    # the sink. Checked against RubyLLM 2.2.3.
     #
-    # RubyLLM sends one event per model call, when the call ends, so the
-    # LLM_REQUEST row is built from the same event as the LLM_RESPONSE row.
-    # The event has no time to first token, so latency_ms holds total_ms only.
+    # - chat.ruby_llm, one per model call: LLM_REQUEST and LLM_RESPONSE (or
+    #   LLM_ERROR). The event comes when the call ends, so both rows are
+    #   built from it. It has no time to first token, so latency_ms holds
+    #   total_ms only.
+    # - tool_call.ruby_llm, one per tool call: TOOL_STARTING and
+    #   TOOL_COMPLETED (or TOOL_ERROR).
+    # - invocation.agent_trail, from Context when an outermost with_context
+    #   block that recorded a call ends: INVOCATION_STARTING and
+    #   INVOCATION_COMPLETED (or INVOCATION_ERROR). Its span is the parent
+    #   of the calls' spans, as in the ADK plugin.
     #
     # Nothing here may break the app: a failure is logged and the call is
     # dropped.
     class Subscriber
       EVENT = "chat.ruby_llm"
+      TOOL_EVENT = "tool_call.ruby_llm"
+      EVENTS = /\A(?:chat\.ruby_llm|tool_call\.ruby_llm|invocation\.agent_trail)\z/
 
       def self.subscribe(sink:, config: AgentTrail.config, logger: nil)
         subscriber = new(sink: sink, config: config, logger: logger)
-        ActiveSupport::Notifications.subscribe(EVENT, subscriber)
+        ActiveSupport::Notifications.subscribe(EVENTS, subscriber)
       end
 
       def initialize(sink:, config: AgentTrail.config, logger: nil, random: Random)
@@ -36,6 +45,19 @@ module AgentTrail
       def call(event)
         return unless @config.enabled
 
+        case event.name
+        when EVENT then record_call(event)
+        when TOOL_EVENT then record_tool(event)
+        when Context::INVOCATION_EVENT then record_invocation(event)
+        end
+      rescue => e
+        # The class only: a message from redact or the sink may quote the text.
+        @logger.warn("agent_trail dropped a #{event.name} event: #{e.class}")
+      end
+
+      private
+
+      def record_call(event)
         run = Context.current_run
         return unless sampled?(run)
 
@@ -43,12 +65,52 @@ module AgentTrail
         warn_missing_prompt_version unless context.key?(:prompt_version)
         rows = RowBuilder.new(config: @config, context: context).rows_for(llm_call(event, run))
         @sink.call(rows)
-      rescue => e
-        # The class only: a message from redact or the sink may quote the text.
-        @logger.warn("agent_trail dropped an LLM call: #{e.class}")
+        Context.record!
       end
 
-      private
+      def record_tool(event)
+        run = Context.current_run
+        return unless sampled?(run)
+
+        payload = event.payload
+        finished_at = Time.now
+        result = payload[:result]
+        error = payload[:exception_object] || returned_error(result)
+        tool = ToolCall.new(
+          name: payload[:tool_name], origin: tool_origin(payload[:tool]),
+          args: payload[:tool_arguments], result: error ? nil : result, error: error,
+          started_at: finished_at - (event.duration / 1000.0), finished_at: finished_at,
+          trace_id: run&.trace_id, parent_span_id: run&.span_id, invocation_id: run&.invocation_id,
+          agent: payload[:agent_name]
+        )
+        @sink.call(RowBuilder.new(config: @config, context: AgentTrail.current_context).tool_rows(tool))
+        Context.record!
+      end
+
+      def record_invocation(event)
+        invocation = event.payload[:invocation]
+        return unless sampled?(invocation)
+
+        @sink.call(RowBuilder.new(config: @config, context: event.payload[:context]).invocation_rows(invocation))
+      end
+
+      # RubyLLM hands a tool's rescued failure, or an unknown tool, back to
+      # the model as {error: ...}; the ADK plugin records such results as
+      # TOOL_ERROR.
+      def returned_error(result)
+        return unless result.is_a?(Hash)
+
+        result[:error] || result["error"]
+      end
+
+      # By class name, so RubyLLM need not be loaded.
+      def tool_origin(tool)
+        names = tool.class.ancestors.map(&:name)
+        if names.include?("RubyLLM::MCP::Tool") then "MCP"
+        elsif names.include?("RubyLLM::AgentTool") then "SUB_AGENT"
+        else "LOCAL"
+        end
+      end
 
       # Keeps or drops whole conversations: inside with_context the choice
       # follows the trace_id, so every call of a trace gets the same answer.
@@ -77,7 +139,9 @@ module AgentTrail
           finish_reason: response.respond_to?(:finish_reason) ? response.finish_reason : nil,
           error: payload[:exception_object],
           trace_id: run&.trace_id,
-          invocation_id: run&.invocation_id
+          parent_span_id: run&.span_id,
+          invocation_id: run&.invocation_id,
+          agent: payload[:agent_name]
         )
         add_text(call, Array(payload[:input_messages]), response) if @config.capture_content
         call
