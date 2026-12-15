@@ -23,6 +23,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Record each run of a `RubyLLM::Agent` (RubyLLM's `agent.ruby_llm` event)
   as `AGENT_STARTING` / `AGENT_COMPLETED` / `AGENT_ERROR`, the parent span of
   the calls the agent makes; a subagent is a child of the agent that ran it.
+- `AgentTrail.stream` wraps a streaming block so `LLM_RESPONSE` rows get
+  `time_to_first_token_ms`, which RubyLLM does not report.
 - Record cached and thinking tokens, the offered tools and the model
   settings (temperature, max output tokens), which the official views read.
 - `content_history` (`:latest` by default, or `:full`) chooses which

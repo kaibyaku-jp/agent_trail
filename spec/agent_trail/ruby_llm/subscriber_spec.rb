@@ -10,6 +10,7 @@ module RubyLLMFakes
   Content = Struct.new(:text)
   Chat = Struct.new(:model, :messages, :tools)
   Model = Struct.new(:id)
+  Chunk = Struct.new(:content, :index)
 
   # Content whose text must not be read.
   class Untouchable
@@ -410,7 +411,7 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     # What RubyLLM 2.2.3's Chat#running_agent instruments around a run of a
     # RubyLLM::Agent; chat is the agent's Chat.
     let!(:agent_subscription) do
-      ActiveSupport::Notifications.subscribe("agent.ruby_llm", subscriber.agent_listener)
+      ActiveSupport::Notifications.subscribe("agent.ruby_llm", subscriber.start_listener)
     end
 
     after { ActiveSupport::Notifications.unsubscribe(agent_subscription) }
@@ -523,7 +524,7 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     it "logs and drops the run when the sink fails, and still closes the span" do
       failing = described_class.new(sink: ->(_) { raise IOError, "disk full" }, config: config, logger: Logger.new(log))
       ActiveSupport::Notifications.unsubscribe(agent_subscription)
-      sub = ActiveSupport::Notifications.subscribe("agent.ruby_llm", failing.agent_listener)
+      sub = ActiveSupport::Notifications.subscribe("agent.ruby_llm", failing.start_listener)
 
       expect(run_agent { :ok }).to eq(:ok)
       expect(log.string).to include("dropped an agent.ruby_llm event: IOError")
@@ -539,6 +540,72 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
       written.group_by { |r| r["trace_id"] }.each_value do |rows|
         expect(rows.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE AGENT_STARTING AGENT_COMPLETED])
       end
+    end
+  end
+
+  describe "time to first token" do
+    let!(:start_subscription) do
+      ActiveSupport::Notifications.subscribe(described_class::START_EVENTS, subscriber.start_listener)
+    end
+
+    after { ActiveSupport::Notifications.unsubscribe(start_subscription) }
+
+    # A streamed call: RubyLLM calls the block for each chunk inside the
+    # chat.ruby_llm event.
+    def streamed_chat(block, first_after: 0.05, chunks: 3)
+      ActiveSupport::Notifications.instrument("chat.ruby_llm", model: "m", input_messages: []) do |event|
+        sleep first_after
+        chunks.times { |i| block.call(RubyLLMFakes::Chunk.new("part #{i}", i)) }
+        sleep 0.02
+        event[:tokens] = RubyLLMFakes::Tokens.new(10, 3)
+      end
+    end
+
+    def response_latencies = written.select { |r| r["event_type"] == "LLM_RESPONSE" }.map { |r| r["latency_ms"] }
+
+    it "records how long the first chunk took, for a block made by AgentTrail.stream" do
+      seen = []
+      streamed_chat(AgentTrail.stream { |chunk| seen << chunk.content })
+
+      latency = response_latencies.first
+      expect(latency["time_to_first_token_ms"]).to be_between(45, latency["total_ms"])
+      expect(seen).to eq(["part 0", "part 1", "part 2"])
+    end
+
+    it "times each call of a tool loop from its own first chunk" do
+      block = AgentTrail.stream { |_chunk| }
+      streamed_chat(block, first_after: 0.01)
+      streamed_chat(block, first_after: 0.08)
+
+      first, second = response_latencies.map { |l| l["time_to_first_token_ms"] }
+      expect(first).to be < 45
+      expect(second).to be >= 75
+    end
+
+    it "leaves it out for a call that was not streamed through AgentTrail.stream" do
+      streamed_chat(proc { |_chunk| })
+      chat
+      expect(response_latencies).to all(satisfy { |l| !l.key?("time_to_first_token_ms") })
+    end
+
+    it "does not give a call a chunk that came before it" do
+      AgentTrail.stream { |_chunk| }.call(RubyLLMFakes::Chunk.new("stray", 5))
+      chat
+      expect(response_latencies.first).not_to have_key("time_to_first_token_ms")
+    end
+
+    it "drops the mark when recording is off, so the next call does not get it" do
+      block = AgentTrail.stream { |_chunk| }
+      config.enabled = false
+      streamed_chat(block)
+      config.enabled = true
+      expect(AgentTrail::FirstChunk.take).to be_nil
+      expect(Fiber[AgentTrail::FirstChunk::KEY]).to be_nil
+    end
+
+    it "passes the block's value through and needs a block" do
+      expect(AgentTrail.stream { |chunk| chunk.content.upcase }.call(RubyLLMFakes::Chunk.new("hi", 0))).to eq("HI")
+      expect { AgentTrail.stream }.to raise_error(ArgumentError)
     end
   end
 end

@@ -21,7 +21,9 @@ RSpec.describe "AgentTrail.start" do
     expect(AgentTrail.start(logger: logger)).to be(true)
     expect(AgentTrail.start(logger: logger)).to be(false)
     expect(listening?).to be(true)
-    expect(ActiveSupport::Notifications.notifier.listeners_for("chat.ruby_llm").size).to eq(1)
+    # The event subscriber, and the listener that hears the call's start.
+    expect(ActiveSupport::Notifications.notifier.listeners_for("chat.ruby_llm").size).to eq(2)
+    expect(ActiveSupport::Notifications.notifier.listeners_for("agent.ruby_llm").size).to eq(1)
   end
 
   it "unsubscribes on stop, and can start again" do
