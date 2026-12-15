@@ -12,15 +12,16 @@ module AgentTrail
     #
     # - chat.ruby_llm, one per model call: LLM_REQUEST and LLM_RESPONSE (or
     #   LLM_ERROR). The event comes when the call ends, so both rows are
-    #   built from it. It has no time to first token, so latency_ms holds
-    #   total_ms only.
+    #   built from it. It has no time to first token: that is timed only
+    #   for replies streamed through AgentTrail.stream (see FirstChunk).
     # - tool_call.ruby_llm, one per tool call: TOOL_STARTING and
     #   TOOL_COMPLETED (or TOOL_ERROR).
     # - agent.ruby_llm, around each run of a RubyLLM::Agent: AGENT_STARTING
     #   and AGENT_COMPLETED (or AGENT_ERROR). The calls the agent makes are
     #   children of its span. Its start is needed for that, so this event
-    #   goes to an AgentListener, which ActiveSupport::Notifications calls
-    #   at start and at finish.
+    #   goes to a StartListener, which ActiveSupport::Notifications calls
+    #   at start and at finish. It also hears chat.ruby_llm start, to time
+    #   the first streamed chunk (see FirstChunk).
     # - invocation.agent_trail, from Context when an outermost with_context
     #   block that recorded a call ends: INVOCATION_STARTING and
     #   INVOCATION_COMPLETED (or INVOCATION_ERROR). Its span is the parent
@@ -32,6 +33,7 @@ module AgentTrail
       EVENT = "chat.ruby_llm"
       TOOL_EVENT = "tool_call.ruby_llm"
       AGENT_EVENT = "agent.ruby_llm"
+      START_EVENTS = /\A(?:agent\.ruby_llm|chat\.ruby_llm)\z/
       EVENTS = /\A(?:chat\.ruby_llm|tool_call\.ruby_llm|invocation\.agent_trail)\z/
 
       # Returns the subscriptions, for ActiveSupport::Notifications.unsubscribe.
@@ -39,19 +41,24 @@ module AgentTrail
         subscriber = new(sink: sink, config: config, logger: logger)
         [
           ActiveSupport::Notifications.subscribe(EVENTS, subscriber),
-          ActiveSupport::Notifications.subscribe(AGENT_EVENT, subscriber.agent_listener)
+          ActiveSupport::Notifications.subscribe(START_EVENTS, subscriber.start_listener)
         ]
       end
 
-      # Hears agent.ruby_llm at its start and at its finish.
-      class AgentListener
+      # Hears agent.ruby_llm at its start and finish, and chat.ruby_llm at
+      # its start.
+      class StartListener
         def initialize(subscriber)
           @subscriber = subscriber
         end
 
-        def start(_name, _id, payload) = @subscriber.agent_started(payload)
+        def start(name, _id, payload)
+          (name == AGENT_EVENT) ? @subscriber.agent_started(payload) : FirstChunk.start
+        end
 
-        def finish(_name, _id, payload) = @subscriber.agent_finished(payload)
+        def finish(name, _id, payload)
+          @subscriber.agent_finished(payload) if name == AGENT_EVENT
+        end
       end
 
       def initialize(sink:, config: AgentTrail.config, logger: nil, random: Random)
@@ -64,10 +71,12 @@ module AgentTrail
 
       # ActiveSupport::Notifications calls this with one argument, the event.
       def call(event)
+        # Taken even when not recording, so a clock never outlives its call.
+        first_chunk_ms = FirstChunk.take if event.name == EVENT
         return unless @config.enabled
 
         case event.name
-        when EVENT then record_call(event)
+        when EVENT then record_call(event, first_chunk_ms)
         when TOOL_EVENT then record_tool(event)
         when Context::INVOCATION_EVENT then record_invocation(event)
         end
@@ -76,7 +85,7 @@ module AgentTrail
         @logger.warn("agent_trail dropped a #{event.name} event: #{e.class}")
       end
 
-      def agent_listener = AgentListener.new(self)
+      def start_listener = StartListener.new(self)
 
       def agent_started(payload) # :nodoc:
         Context.start_agent(payload[:agent_name], payload) if @config.enabled
@@ -128,13 +137,15 @@ module AgentTrail
         [] # Chat#tools raises when two tools share a name
       end
 
-      def record_call(event)
+      def record_call(event, first_chunk_ms = nil)
         run = Context.current_run
         return unless sampled?(run)
 
         context = AgentTrail.current_context
         warn_missing_prompt_version unless context.key?(:prompt_version)
-        rows = RowBuilder.new(config: @config, context: context).rows_for(llm_call(event, run))
+        call = llm_call(event, run)
+        call.time_to_first_token_ms = first_chunk_ms
+        rows = RowBuilder.new(config: @config, context: context).rows_for(call)
         @sink.call(rows)
         Context.record!
       end

@@ -113,7 +113,7 @@ Rails側でやることは、会話のID・ユーザー・指示書の版を渡�
 
 公式と形をそろえるため、次の点は特に注意します。
 
-- `latency_ms`は数値ではなくJSONの列です。`{"total_ms": …, "time_to_first_token_ms": …}`の形で入れます。
+- `latency_ms`は数値ではなくJSONの列です。`{"total_ms": …, "time_to_first_token_ms": …}`の形で入れます。RubyLLMのイベントは最初のチャンクまでの時間を持たないため、`time_to_first_token_ms`はストリーミングのブロックを`AgentTrail.stream`で包んだときだけ入ります。`chat.ruby_llm`の開始で時計を動かし、包んだブロックが最初のチャンクで止めます。
 - 公式プラグインは、LLMへの1回の呼び出しを「送った」`LLM_REQUEST`と「返ってきた」`LLM_RESPONSE`の2行で残します。RubyLLMの`chat.ruby_llm`は呼び出しの終わりに1回だけ届くので、その1イベントから2行を作ります。
 
 ### アプリを止めない

@@ -72,6 +72,15 @@ AgentTrail.with_context(session_id: conversation.id, user_id: current_user.id,
 end
 ```
 
+To record how long the model took to send its first chunk
+(`time_to_first_token_ms`, the `ttft_ms` of the official views), wrap your
+streaming block with `AgentTrail.stream`. RubyLLM does not report this time,
+so it is left out for replies streamed any other way:
+
+```ruby
+chat.ask(message, &AgentTrail.stream { |chunk| broadcast(chunk.content) })
+```
+
 Credentials come from Application Default Credentials. Give the app only
 what it needs to write rows: a custom role with `bigquery.tables.updateData`
 and `bigquery.tables.get`, granted on the table. With it the app can stream

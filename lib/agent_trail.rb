@@ -9,6 +9,7 @@ end
 require_relative "agent_trail/configuration"
 require_relative "agent_trail/ids"
 require_relative "agent_trail/context"
+require_relative "agent_trail/first_chunk"
 require_relative "agent_trail/schema"
 require_relative "agent_trail/llm_call"
 require_relative "agent_trail/row_builder"
@@ -50,6 +51,21 @@ module AgentTrail
 
     def current_context
       Context.current
+    end
+
+    # Wraps a streaming block so the LLM_RESPONSE row gets
+    # time_to_first_token_ms: how long the model took to send its first
+    # chunk. RubyLLM does not report it, so it is timed only for replies
+    # streamed through a block made here.
+    #
+    #   chat.ask(message, &AgentTrail.stream { |chunk| broadcast(chunk.content) })
+    def stream(&block)
+      raise ArgumentError, "AgentTrail.stream needs a block" unless block
+
+      proc do |chunk|
+        FirstChunk.mark
+        block.call(chunk)
+      end
     end
 
     # Records RubyLLM calls to BigQuery: subscribes a BigQueryWriter and
