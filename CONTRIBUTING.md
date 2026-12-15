@@ -34,6 +34,11 @@ bigquery-emulator --project=test-project --dataset=analytics --port=9050
 BIGQUERY_EMULATOR_HOST=http://localhost:9050/ bundle exec rspec spec/integration
 ```
 
+`spec/integration/bigquery_real_spec.rb` runs against real BigQuery, in a
+test project you can throw away; its header says what to set up. It uses
+your Application Default Credentials and impersonates a writer service
+account, so no key file is involved.
+
 ## Pull requests
 
 - Keep each commit to one change, with its specs in the same commit.

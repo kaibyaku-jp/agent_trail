@@ -134,8 +134,12 @@ module AgentTrail
           model: payload[:response_model] || payload[:model],
           started_at: started_at,
           finished_at: finished_at,
-          input_tokens: tokens&.input,
+          input_tokens: prompt_tokens(tokens),
           output_tokens: tokens&.output,
+          cached_tokens: token_count(tokens, :cache_read),
+          thinking_tokens: token_count(tokens, :thinking),
+          tools: Array(payload[:tools]).map(&:to_s),
+          llm_config: {"temperature" => payload[:temperature], "max_output_tokens" => payload[:max_output_tokens]}.compact,
           finish_reason: response.respond_to?(:finish_reason) ? response.finish_reason : nil,
           error: payload[:exception_object],
           trace_id: run&.trace_id,
@@ -145,6 +149,20 @@ module AgentTrail
         )
         add_text(call, Array(payload[:input_messages]), response) if @config.capture_content
         call
+      end
+
+      # RubyLLM's input counts only uncached tokens; the ADK plugin's
+      # prompt_token_count, and so context_cache_hit_rate in its views,
+      # counts the whole prompt.
+      def prompt_tokens(tokens)
+        input = token_count(tokens, :input)
+        return unless input
+
+        input + token_count(tokens, :cache_read).to_i + token_count(tokens, :cache_write).to_i
+      end
+
+      def token_count(tokens, name)
+        tokens.public_send(name) if tokens.respond_to?(name)
       end
 
       # Only runs with capture_content on: the text is not read otherwise.

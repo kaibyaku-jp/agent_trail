@@ -130,7 +130,7 @@ Googleの標準の認証の仕組み（Application Default Credentials）に任�
 
 アプリに渡す権限は、行を書き込むことだけに絞ります。
 
-- アプリ：テーブルに対する`bigquery.tables.updateData`だけを持つカスタムロール。ストリーミング挿入はジョブを使わないので、`roles/bigquery.jobUser`は要りません。`roles/bigquery.dataEditor`はテーブルの中身を読み書き・削除できてしまうため、アプリが乗っ取られたときに記録済みの本文がすべて漏れます
+- アプリ：テーブルに対する`bigquery.tables.updateData`と`bigquery.tables.get`だけを持つカスタムロール（本物のBigQueryで、`updateData`だけでは書き込みが`tables.get`で拒否されることを確かめた。この2つでは中身を読めないことも確かめた）。ストリーミング挿入はジョブを使わないので、`roles/bigquery.jobUser`は要りません。`roles/bigquery.dataEditor`はテーブルの中身を読み書き・削除できてしまうため、アプリが乗っ取られたときに記録済みの本文がすべて漏れます
 - テーブルを作る人（`agent_trail:create_table`）：データセットに対する`roles/bigquery.dataEditor`。アプリとは別のアカウントで実行します
 - 分析する人：テーブルの読み取り権限と、プロジェクトに対する`roles/bigquery.jobUser`
 

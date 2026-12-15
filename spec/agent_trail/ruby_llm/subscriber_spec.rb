@@ -369,4 +369,38 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
       end
     end
   end
+
+  describe "token counts and request settings" do
+    # RubyLLM 2.2.3's Tokens: input counts only uncached prompt tokens.
+    let(:tokens) { Struct.new(:input, :output, :cache_read, :cache_write, :thinking).new(100, 30, 900, 50, 20) }
+
+    def cached_chat
+      payload = {model: "m", input_messages: [], tools: %i[lookup_order refund], temperature: 0.2, max_output_tokens: 512}
+      ActiveSupport::Notifications.instrument("chat.ruby_llm", payload) { |event| event[:tokens] = tokens }
+    end
+
+    it "counts the whole prompt, cache included, as the ADK plugin does" do
+      cached_chat
+      response = written.last
+
+      expect(response["content"]["usage"]).to eq("prompt" => 1050, "completion" => 30, "total" => 1080)
+      expect(response["attributes"]["usage_metadata"]).to eq(
+        "prompt_token_count" => 1050, "candidates_token_count" => 30, "total_token_count" => 1080,
+        "cached_content_token_count" => 900, "thoughts_token_count" => 20
+      )
+    end
+
+    it "records the offered tools and the model settings on the request" do
+      cached_chat
+      expect(written.first["attributes"]).to include(
+        "tools" => %w[lookup_order refund], "llm_config" => {"temperature" => 0.2, "max_output_tokens" => 512}
+      )
+    end
+
+    it "leaves them out when the payload has none" do
+      chat
+      expect(written.first["attributes"].keys).not_to include("tools", "llm_config")
+      expect(written.last["attributes"]["usage_metadata"].keys).not_to include("cached_content_token_count")
+    end
+  end
 end

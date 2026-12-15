@@ -70,10 +70,24 @@ end
 
 Credentials come from Application Default Credentials. Give the app only
 what it needs to write rows: a custom role with `bigquery.tables.updateData`
-on the table. Streaming inserts need no `roles/bigquery.jobUser`, and
-`roles/bigquery.dataEditor` would also let the app read and delete every
-stored prompt. Run `agent_trail:create_table` as a separate identity with
-`roles/bigquery.dataEditor` on the dataset.
+and `bigquery.tables.get`, granted on the table. With it the app can stream
+rows in but cannot read them back. Streaming inserts need no
+`roles/bigquery.jobUser`, and `roles/bigquery.dataEditor` would also let the
+app read and delete every stored prompt. Run `agent_trail:create_table` as a
+separate identity with `roles/bigquery.dataEditor` on the dataset.
+
+```sh
+gcloud iam roles create agentTrailWriter --project=my-gcp-project \
+  --permissions=bigquery.tables.updateData,bigquery.tables.get
+bq add-iam-policy-binding \
+  --member=serviceAccount:my-app@my-gcp-project.iam.gserviceaccount.com \
+  --role=projects/my-gcp-project/roles/agentTrailWriter \
+  my-gcp-project:agent_analytics.agent_events
+```
+
+A new grant can take a few minutes to reach every BigQuery server; until
+then some inserts fail with `bigquery.tables.get denied`, and the writer
+logs them.
 
 ## Privacy
 
