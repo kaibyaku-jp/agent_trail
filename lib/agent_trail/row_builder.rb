@@ -27,7 +27,81 @@ module AgentTrail
       [request_row(call, ids), call.error ? error_row(call, ids) : response_row(call, ids)]
     end
 
+    # A tool call as TOOL_STARTING and TOOL_COMPLETED rows, or TOOL_ERROR
+    # when it raised or returned an error, sharing one span. Arguments and
+    # results are kept only with capture_content, like prompt text.
+    def tool_rows(tool)
+      ids = {
+        trace_id: tool.trace_id || Ids.trace_id,
+        span_id: Ids.span_id,
+        parent_span_id: tool.parent_span_id,
+        invocation_id: tool.invocation_id
+      }
+      described = {"tool" => tool.name.to_s, "tool_origin" => tool.origin}
+      latency = {"total_ms" => duration_ms(tool)}.compact
+
+      @truncated = false
+      args = described.merge(capture("args" => tool.args))
+      starting = row("TOOL_STARTING", tool.started_at, ids, agent: tool.agent, content: args,
+        attributes: attributes({}))
+
+      @truncated = false
+      finished = if tool.error
+        row("TOOL_ERROR", tool.finished_at, ids, agent: tool.agent, content: described.merge(capture("args" => tool.args)),
+          attributes: attributes({}), latency_ms: latency, status: "ERROR", error_message: error_message(tool.error))
+      else
+        row("TOOL_COMPLETED", tool.finished_at, ids, agent: tool.agent,
+          content: described.merge(capture("result" => tool.result)), attributes: attributes({}), latency_ms: latency)
+      end
+      [starting, finished]
+    end
+
+    # An outermost with_context block as INVOCATION_STARTING and
+    # INVOCATION_COMPLETED rows, or INVOCATION_ERROR when the block raised.
+    # Its span is the parent of every call made in it.
+    def invocation_rows(invocation)
+      ids = {
+        trace_id: invocation.trace_id,
+        span_id: invocation.span_id,
+        parent_span_id: nil,
+        invocation_id: invocation.invocation_id
+      }
+      @truncated = false
+      starting = row("INVOCATION_STARTING", invocation.started_at, ids, attributes: attributes({}))
+      latency = {"total_ms" => duration_ms(invocation)}.compact
+      finished = if invocation.error
+        row("INVOCATION_ERROR", invocation.finished_at, ids, attributes: attributes({}), latency_ms: latency,
+          status: "ERROR", error_message: error_message(invocation.error))
+      else
+        row("INVOCATION_COMPLETED", invocation.finished_at, ids, attributes: attributes({}), latency_ms: latency)
+      end
+      [starting, finished]
+    end
+
     private
+
+    # The given entries, made safe for a JSON column, when content capture
+    # is on; nothing otherwise.
+    def capture(entries)
+      return {} unless @config.capture_content
+
+      entries.compact.transform_values { |value| json_safe(value) }
+    end
+
+    # Strings go through redact and the length limit; other leaves become
+    # strings, so any tool argument or result fits a JSON column.
+    def json_safe(value, depth = 0)
+      return text(value.to_s) if depth > 8
+
+      case value
+      when nil, true, false, Integer then value
+      when Float then value.finite? ? value : value.to_s
+      when Hash then value.to_h { |k, v| [k.to_s, json_safe(v, depth + 1)] }
+      when Array then value.map { |v| json_safe(v, depth + 1) }
+      when String then text(value)
+      else text(value.respond_to?(:content) ? value.content.to_s : value.to_s) # e.g. RubyLLM::Tool::Halt
+      end
+    end
 
     def request_row(call, ids)
       @truncated = false
@@ -39,7 +113,7 @@ module AgentTrail
       end
 
       row(
-        "LLM_REQUEST", call.started_at, ids,
+        "LLM_REQUEST", call.started_at, ids, agent: call.agent,
         content: content,
         attributes: attributes("model" => call.model)
       )
@@ -59,7 +133,7 @@ module AgentTrail
       }.compact
 
       row(
-        "LLM_RESPONSE", call.finished_at, ids,
+        "LLM_RESPONSE", call.finished_at, ids, agent: call.agent,
         content: content.empty? ? nil : content,
         attributes: attributes(
           "model_version" => call.model,
@@ -74,7 +148,7 @@ module AgentTrail
       @truncated = false
       message = error_message(call.error)
       row(
-        "LLM_ERROR", call.finished_at, ids,
+        "LLM_ERROR", call.finished_at, ids, agent: call.agent,
         attributes: attributes("model" => call.model),
         latency_ms: {"total_ms" => duration_ms(call)}.compact,
         status: "ERROR",
@@ -82,12 +156,13 @@ module AgentTrail
       )
     end
 
-    def row(event_type, at, ids, content: nil, attributes: nil, latency_ms: nil, status: "OK", error_message: nil)
+    def row(event_type, at, ids, agent: nil, content: nil, attributes: nil, latency_ms: nil, status: "OK",
+      error_message: nil)
       {
         "timestamp" => (at || Time.now).utc,
         "event_id" => Ids.event_id,
         "event_type" => event_type,
-        "agent" => @config.agent_name,
+        "agent" => agent || @config.agent_name,
         "session_id" => @context[:session_id]&.to_s,
         "invocation_id" => ids[:invocation_id],
         "user_id" => @context[:user_id]&.to_s,

@@ -22,7 +22,7 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
   let(:written) { [] }
   let(:log) { StringIO.new }
   let(:subscriber) { described_class.new(sink: ->(rows) { written.concat(rows) }, config: config, logger: Logger.new(log)) }
-  let!(:subscription) { ActiveSupport::Notifications.subscribe("chat.ruby_llm", subscriber) }
+  let!(:subscription) { ActiveSupport::Notifications.subscribe(described_class::EVENTS, subscriber) }
 
   after { ActiveSupport::Notifications.unsubscribe(subscription) }
 
@@ -46,9 +46,12 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
   end
 
   it "writes each chat.ruby_llm event as an LLM_REQUEST row and an LLM_RESPONSE row" do
-    AgentTrail.with_context(session_id: "c-1", user_id: 42, prompt_version: "v1") { chat }
-
+    chat
     expect(written.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE])
+
+    written.clear
+    AgentTrail.with_context(session_id: "c-1", user_id: 42, prompt_version: "v1") { chat }
+    written.pop(2) # the INVOCATION_* rows
     expect(written.last["content"]).to eq("usage" => {"prompt" => 120, "completion" => 30, "total" => 150})
     expect(written.last["attributes"]).to include("model_version" => "claude-sonnet-5-5", "finish_reason" => "stop")
     expect(written.first.values_at("agent", "session_id", "user_id")).to eq(%w[support_bot c-1 42])
@@ -69,7 +72,7 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     end
     AgentTrail.with_context(session_id: "c-2", prompt_version: "v1") { chat }
 
-    first, second, third = written.each_slice(2).map(&:first)
+    first, second, third = written.select { |r| r["event_type"] == "LLM_REQUEST" }
     expect(second.values_at("trace_id", "invocation_id")).to eq(first.values_at("trace_id", "invocation_id"))
     expect(third["trace_id"]).not_to eq(first["trace_id"])
     expect(first["invocation_id"]).to match(/\Ae-\h{8}-/)
@@ -153,7 +156,11 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
 
     def event = ActiveSupport::Notifications::Event.new("chat.ruby_llm", 0.0, 5.0, "id", {model: "m"})
 
-    before { config.sample_rate = 0.5 }
+    before do
+      config.sample_rate = 0.5
+      # Only the subscribers below record; INVOCATION_* rows are tested apart.
+      ActiveSupport::Notifications.unsubscribe(subscription)
+    end
 
     it "keeps or drops a whole call outside with_context at random" do
       sampled_subscriber(0.7).call(event)
@@ -203,14 +210,15 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     failing_subscription = ActiveSupport::Notifications.subscribe("chat.ruby_llm", failing)
 
     expect { AgentTrail.with_context(prompt_version: "v1") { chat } }.not_to raise_error
-    expect(log.string).to include("agent_trail dropped an LLM call: IOError\n")
+    expect(log.string).to include("agent_trail dropped a chat.ruby_llm event: IOError\n")
     expect(log.string).not_to include("disk full")
   ensure
     ActiveSupport::Notifications.unsubscribe(failing_subscription)
   end
 
   it "ignores other RubyLLM events" do
-    ActiveSupport::Notifications.instrument("tool_call.ruby_llm", {}) {}
+    ActiveSupport::Notifications.instrument("embedding.ruby_llm", {}) {}
+    ActiveSupport::Notifications.instrument("tool_calls_capped.ruby_llm", {}) {}
     expect(written).to be_empty
   end
 
@@ -223,6 +231,142 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
       expect(written.size).to eq(2)
     ensure
       ActiveSupport::Notifications.unsubscribe(sub)
+    end
+  end
+
+  # What RubyLLM 2.2.3's Chat#execute_tool instruments. The tool is any
+  # object; only its class name is read.
+  def tool_call(name: "lookup_order", args: {order_id: 7}, result: {status: "shipped"}, raise_error: nil, tool: Object.new,
+    agent_name: nil)
+    payload = {tool: tool, tool_name: name, tool_arguments: args, tool_call_id: "call_1", agent_name: agent_name}.compact
+    ActiveSupport::Notifications.instrument("tool_call.ruby_llm", payload) do |event|
+      raise raise_error if raise_error
+      event[:result] = result
+    end
+  end
+
+  describe "tool calls" do
+    it "writes TOOL_STARTING and TOOL_COMPLETED on one span, with the tool's name and origin" do
+      AgentTrail.with_context(prompt_version: "v1") { tool_call }
+      starting, completed = written.select { |r| r["event_type"].start_with?("TOOL_") }
+
+      expect([starting["event_type"], completed["event_type"]]).to eq(%w[TOOL_STARTING TOOL_COMPLETED])
+      expect(starting["content"]).to eq("tool" => "lookup_order", "tool_origin" => "LOCAL")
+      expect(completed["content"]).to eq("tool" => "lookup_order", "tool_origin" => "LOCAL")
+      expect(completed["span_id"]).to eq(starting["span_id"])
+      expect(completed["latency_ms"]).to include("total_ms")
+      expect(completed["timestamp"]).to be >= starting["timestamp"]
+    end
+
+    it "keeps arguments and results only with capture_content, redacted" do
+      config.capture_content = true
+      config.redact = ->(text) { text.gsub(/\S+@\S+/, "[email]") }
+      AgentTrail.with_context(prompt_version: "v1") do
+        tool_call(args: {email: "a@example.com", limit: 3}, result: {status: "sent to a@example.com", at: Time.utc(2026, 1, 1)})
+      end
+      starting, completed = written.select { |r| r["event_type"].start_with?("TOOL_") }
+
+      expect(starting["content"]["args"]).to eq("email" => "[email]", "limit" => 3)
+      expect(completed["content"]["result"]).to eq("status" => "sent to [email]", "at" => "2026-01-01 00:00:00 UTC")
+      expect(JSON.generate(written)).to be_a(String)
+    end
+
+    it "writes TOOL_ERROR, and lets the error reach the app, when the tool raised" do
+      expect { tool_call(raise_error: Timeout::Error.new("upstream slow")) }.to raise_error(Timeout::Error)
+      error = written.last
+
+      expect(error).to include("event_type" => "TOOL_ERROR", "status" => "ERROR", "error_message" => "Timeout::Error")
+      expect(error["span_id"]).to eq(written.first["span_id"])
+    end
+
+    it "writes TOOL_ERROR when the tool handed an error back to the model" do
+      tool_call(result: {error: "There is no tool named `lookup`."})
+
+      expect(written.last).to include("event_type" => "TOOL_ERROR", "error_message" => "Error")
+    end
+
+    it "names MCP tools and agents used as tools by their origin" do
+      stub_const("RubyLLM::Tool", Class.new)
+      stub_const("RubyLLM::MCP::Tool", Class.new(RubyLLM::Tool))
+      stub_const("RubyLLM::AgentTool", Class.new(RubyLLM::Tool))
+      tool_call(tool: RubyLLM::MCP::Tool.new)
+      tool_call(tool: RubyLLM::AgentTool.new)
+
+      expect(written.values_at(0, 2).map { |r| r["content"]["tool_origin"] }).to eq(%w[MCP SUB_AGENT])
+    end
+
+    it "takes the agent from a RubyLLM agent's calls" do
+      tool_call(agent_name: "SupportAgent")
+      expect(written.map { |r| r["agent"] }.uniq).to eq(["SupportAgent"])
+    end
+  end
+
+  describe "invocations" do
+    def by_type = written.group_by { |r| r["event_type"] }.transform_values(&:first)
+
+    it "writes INVOCATION_STARTING and INVOCATION_COMPLETED around a block that made calls, as their parent" do
+      AgentTrail.with_context(session_id: "c-1", prompt_version: "v1") do
+        chat
+        tool_call
+        chat
+      end
+      rows = by_type
+      invocation_span = rows["INVOCATION_STARTING"]["span_id"]
+
+      expect(written.map { |r| r["event_type"] }).to eq(%w[
+        LLM_REQUEST LLM_RESPONSE TOOL_STARTING TOOL_COMPLETED LLM_REQUEST LLM_RESPONSE
+        INVOCATION_STARTING INVOCATION_COMPLETED
+      ])
+      expect(rows["INVOCATION_STARTING"]["parent_span_id"]).to be_nil
+      expect(rows["INVOCATION_COMPLETED"]["span_id"]).to eq(invocation_span)
+      calls = written.reject { |r| r["event_type"].start_with?("INVOCATION_") }
+      expect(calls.map { |r| r["parent_span_id"] }.uniq).to eq([invocation_span])
+      expect(written.map { |r| r["trace_id"] }.uniq.size).to eq(1)
+      expect(written.map { |r| r["session_id"] }.uniq).to eq(["c-1"])
+      expect(rows["INVOCATION_STARTING"]["timestamp"]).to be <= rows["LLM_REQUEST"]["timestamp"]
+      expect(rows["INVOCATION_COMPLETED"]["latency_ms"]).to include("total_ms")
+    end
+
+    it "writes nothing for a block that made no calls" do
+      AgentTrail.with_context(session_id: "c-1") { :no_llm }
+      expect(written).to be_empty
+    end
+
+    it "writes INVOCATION_ERROR when the block raised" do
+      expect do
+        AgentTrail.with_context(prompt_version: "v1") do
+          chat
+          raise KeyError, "missing"
+        end
+      end.to raise_error(KeyError)
+
+      expect(written.last).to include("event_type" => "INVOCATION_ERROR", "status" => "ERROR", "error_message" => "KeyError")
+    end
+
+    it "writes one invocation for nested blocks, when the outermost ends" do
+      AgentTrail.with_context(session_id: "c-1", prompt_version: "v1") do
+        AgentTrail.with_context(user_id: 7) { chat }
+        expect(written.map { |r| r["event_type"] }).not_to include("INVOCATION_STARTING")
+      end
+
+      expect(written.count { |r| r["event_type"] == "INVOCATION_STARTING" }).to eq(1)
+    end
+
+    it "does not make a job's restored context an invocation of its own" do
+      payload = AgentTrail.with_context(session_id: "c-1") { AgentTrail::Context.dump }
+      AgentTrail::Context.restore(payload) { chat }
+
+      expect(written.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE])
+      expect(written.first["parent_span_id"]).to eq(payload["span_id"])
+    end
+
+    it "follows the trace's sampling" do
+      config.sample_rate = 0.5
+      10.times { AgentTrail.with_context(prompt_version: "v1") { chat } }
+
+      written.group_by { |r| r["trace_id"] }.each_value do |rows|
+        expect(rows.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE INVOCATION_STARTING INVOCATION_COMPLETED])
+      end
     end
   end
 end
