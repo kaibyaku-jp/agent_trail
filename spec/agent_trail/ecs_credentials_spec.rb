@@ -99,6 +99,36 @@ RSpec.describe AgentTrail::EcsCredentials do
     expect(uri.to_s).to eq("http://169.254.170.2/v2/credentials/abc")
   end
 
+  it "reads an IPv6 endpoint, as EKS Pod Identity sets on IPv6 clusters" do
+    server = WEBrick::HTTPServer.new(BindAddress: "::1", Port: 0, Logger: WEBrick::Log.new(File::NULL), AccessLog: [])
+    server.mount_proc("/creds") do |_req, res|
+      res.body = JSON.generate(AccessKeyId: "ASIAPOD", SecretAccessKey: "secret", Token: "session")
+    end
+    Thread.new { server.start }
+
+    credentials = described_class.container_credentials(
+      "AWS_CONTAINER_CREDENTIALS_FULL_URI" => "http://[::1]:#{server.config[:Port]}/creds"
+    )
+    expect(credentials).to include(access_key_id: "ASIAPOD")
+  ensure
+    server&.shutdown
+  end
+
+  it "sends the token over plain http only to loopback, ECS or EKS addresses, as the AWS SDKs do" do
+    %w[http://169.254.170.23/creds http://[fd00:ec2::23]/creds https://creds.example.com/x].each do |uri|
+      expect(described_class.container_uri("AWS_CONTAINER_CREDENTIALS_FULL_URI" => uri).to_s).to eq(uri)
+    end
+    ["http://203.0.113.5/creds", "ftp://127.0.0.1/creds", "http://[::ffff:203.0.113.5]/x"].each do |uri|
+      expect { described_class.container_uri("AWS_CONTAINER_CREDENTIALS_FULL_URI" => uri) }
+        .to raise_error(described_class::Error, /must use https/)
+    end
+  end
+
+  it "keeps a relative URI on the ECS host" do
+    expect { described_class.container_uri("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" => "@evil.example/x") }
+      .to raise_error(described_class::Error, /starting with/)
+  end
+
   it "leaves the AWS_ACCESS_KEY_ID environment variables to googleauth" do
     ENV["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = full_uri
     ENV["AWS_ACCESS_KEY_ID"] = "AKIAENV"

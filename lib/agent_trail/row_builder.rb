@@ -120,15 +120,17 @@ module AgentTrail
       entries.compact.transform_values { |value| json_safe(value) }
     end
 
-    # Strings go through redact and the length limit; other leaves become
-    # strings, so any tool argument or result fits a JSON column.
+    # Strings, hash keys and numbers go through redact, strings also through
+    # the length limit; other leaves become strings, so any tool argument or
+    # result fits a JSON column.
     def json_safe(value, depth = 0)
       return text(value.to_s) if depth > 8
 
       case value
-      when nil, true, false, Integer then value
-      when Float then value.finite? ? value : value.to_s
-      when Hash then value.to_h { |k, v| [k.to_s, json_safe(v, depth + 1)] }
+      when nil, true, false then value
+      when Integer then number(value)
+      when Float then value.finite? ? number(value) : text(value.to_s)
+      when Hash then value.to_h { |k, v| [text(k.to_s), json_safe(v, depth + 1)] }
       when Array then value.map { |v| json_safe(v, depth + 1) }
       when String then text(value)
       else text(value.respond_to?(:content) ? value.content.to_s : value.to_s) # e.g. RubyLLM::Tool::Halt
@@ -196,7 +198,7 @@ module AgentTrail
 
     def row(event_type, at, ids, agent: nil, content: nil, attributes: nil, latency_ms: nil, status: "OK",
       error_message: nil)
-      {
+      clean({
         "timestamp" => (at || Time.now).utc,
         "event_id" => Ids.event_id,
         "event_type" => event_type,
@@ -214,7 +216,20 @@ module AgentTrail
         "error_message" => error_message,
         "is_truncated" => @truncated,
         "content_parts" => []
-      }
+      })
+    end
+
+    # What the app passes in, such as session_id or a model name, can hold
+    # bytes that are not UTF-8, which would fail the whole insertAll request
+    # and every row in it, or a NaN, which JSON has no way to write.
+    def clean(value)
+      case value
+      when String then valid_utf8(value)
+      when Float then value.finite? ? value : value.to_s
+      when Hash then value.to_h { |k, v| [clean(k.to_s), clean(v)] }
+      when Array then value.map { |v| clean(v) }
+      else value
+      end
     end
 
     def attributes(extra)
@@ -245,6 +260,16 @@ module AgentTrail
       return name unless @config.capture_content
 
       "#{name}: #{text(error.is_a?(Exception) ? error.message : error.to_s)}"
+    end
+
+    # A number stays a number unless redact changes its digits, as it would
+    # a card or phone number sent as a JSON number.
+    def number(value)
+      return value unless @config.redact
+
+      digits = value.to_s
+      redacted = text(digits)
+      (redacted == digits) ? value : redacted
     end
 
     def text(value)

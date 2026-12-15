@@ -142,6 +142,63 @@ RSpec.describe AgentTrail::JobContext do
     expect(run).to be_nil
   end
 
+  it "runs a job without a payload with no context while another user's block is still running" do
+    AgentTrailRecordingJob.perform_later("a")
+    data = adapter.enqueued_jobs.shift
+    AgentTrail.with_context(session_id: "other", user_id: "bob") do
+      Thread.new { ActiveJob::Base.execute(data) }.join
+    end
+
+    _, context, run = AgentTrailRecordingJob.seen.first
+    expect(context).to eq({})
+    expect(run).to be_nil
+  end
+
+  it "runs a job without a payload outside an agent its thread inherited" do
+    AgentTrailRecordingJob.perform_later("a")
+    data = adapter.enqueued_jobs.shift
+    token = Object.new
+    AgentTrail::Context.start_agent("SupportAgent", token)
+    Thread.new { ActiveJob::Base.execute(data) }.join
+    AgentTrail::Context.finish_agent(token)
+
+    expect(AgentTrailRecordingJob.seen.first.last).to be_nil
+  end
+
+  describe "the block's INVOCATION rows" do
+    let(:rows) { [] }
+    let!(:subscriptions) do
+      AgentTrail::RubyLLM::Subscriber.subscribe(sink: ->(r) { rows.concat(r) }, logger: Logger.new(nil))
+    end
+
+    after { subscriptions.each { |s| ActiveSupport::Notifications.unsubscribe(s) } }
+
+    def types = rows.map { |r| r["event_type"] }
+
+    it "come from the calls of a job run with perform_now in the block" do
+      AgentTrail.with_context(session_id: "c-1", prompt_version: "v1") { AgentTrailLlmJob.perform_now }
+
+      expect(types).to eq(%w[LLM_REQUEST LLM_RESPONSE INVOCATION_STARTING INVOCATION_COMPLETED])
+      invocation = rows.find { |r| r["event_type"] == "INVOCATION_STARTING" }
+      expect(rows.first["parent_span_id"]).to eq(invocation["span_id"])
+    end
+
+    it "come from the calls of a job run by the inline adapter" do
+      ActiveJob::Base.queue_adapter = :inline
+      AgentTrail.with_context(session_id: "c-1", prompt_version: "v1") { AgentTrailLlmJob.perform_later }
+
+      expect(types).to eq(%w[LLM_REQUEST LLM_RESPONSE INVOCATION_STARTING INVOCATION_COMPLETED])
+    end
+
+    it "are written for a block that only enqueues a job, so the job's rows have their parent" do
+      AgentTrail.with_context(session_id: "c-1", prompt_version: "v1") { AgentTrailLlmJob.perform_later }
+      run_enqueued
+
+      invocation = rows.find { |r| r["event_type"] == "INVOCATION_STARTING" }
+      expect(rows.find { |r| r["event_type"] == "LLM_REQUEST" }["parent_span_id"]).to eq(invocation["span_id"])
+    end
+  end
+
   it "records the job's LLM calls under the enqueuing conversation's trace" do
     rows = []
     subscriber = AgentTrail::RubyLLM::Subscriber.new(sink: ->(r) { rows.concat(r) }, logger: Logger.new(nil))

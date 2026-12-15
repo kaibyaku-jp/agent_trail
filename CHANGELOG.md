@@ -6,6 +6,39 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-16
+
+### Fixed
+
+- A job read back from the queue without a context could run with the
+  context of another user's request that was still running on the thread
+  that created the job runner's thread; it now runs with none, and outside
+  any agent the thread inherited.
+- A job run in the block that enqueued it (`perform_now`, or the inline
+  adapter) left the block without `INVOCATION_*` rows; a block that only
+  enqueues a job now writes them too, so the job's rows have their parent.
+- In Rails, an agent left open because another listener's start raised no
+  longer takes the calls of later requests on the same thread.
+- A value with bytes that are not UTF-8, such as a `session_id`, failed the
+  whole insertAll request with every row in it; every column is now valid
+  UTF-8, and NaN or Infinity is written as a string.
+- With `capture_content`, `redact` now also sees numbers, such as a card
+  number sent as a JSON number in tool arguments, and hash keys.
+- `sample_rate` kept or dropped every conversation for long stretches when
+  trace IDs begin with a timestamp, as AWS X-Ray's do; it now reads their
+  random end.
+- Dropped rows counted in the last minute before rows stopped dropping, or
+  before close, are now logged.
+- The writer thread no longer keeps the first request's context and agent,
+  with its chat, in memory for the life of the process.
+- Rows are sized as the insertAll request carries them, so a batch can no
+  longer exceed BigQuery's 10 MB request limit.
+- `AgentTrail::EcsCredentials` reads IPv6 endpoints, as EKS Pod Identity
+  sets on IPv6 clusters, and sends the authorization token over plain http
+  only to loopback, ECS or EKS addresses, as the AWS SDKs do.
+- A `with_context` block stopped by an exception outside `StandardError`,
+  such as `Interrupt`, is recorded as `INVOCATION_ERROR`.
+
 ## 0.1.0 - 2026-12-16
 
 The first release.

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+
 RSpec.describe AgentTrail::RowBuilder do
   let(:config) do
     AgentTrail::Configuration.new.tap { |c| c.agent_name = "support_bot" }
@@ -179,6 +181,41 @@ RSpec.describe AgentTrail::RowBuilder do
       expect(response["latency_ms"]).to eq("total_ms" => 1250)
       expect(request.values_at("session_id", "user_id")).to eq([nil, nil])
       expect(request["attributes"]).not_to have_key("prompt_version")
+    end
+  end
+
+  describe "values the app passes in" do
+    let(:binary) { "s-\xFF".b }
+    let(:context) { {session_id: binary, user_id: binary, prompt_version: binary} }
+    let(:call) do
+      AgentTrail::LlmCall.new(model: binary, started_at: started_at, finished_at: started_at + 1, agent: binary,
+        input_tokens: 1, output_tokens: 1, llm_config: {"temperature" => Float::NAN})
+    end
+
+    it "become valid UTF-8 and JSON in every column, so one row cannot fail a whole insertAll" do
+      expect { JSON.generate(rows) }.not_to raise_error
+      expect(request.values_at("session_id", "user_id", "agent")).to all(eq("s-\uFFFD"))
+      expect(request["attributes"]).to include("prompt_version" => "s-\uFFFD", "model" => "s-\uFFFD",
+        "llm_config" => {"temperature" => "NaN"})
+    end
+  end
+
+  describe "tool arguments and results with capture_content" do
+    let(:config) do
+      AgentTrail::Configuration.new.tap do |c|
+        c.capture_content = true
+        c.redact = ->(text) { text.gsub(/\b\d{16}\b/, "[card]").gsub(/\S+@\S+/, "[email]") }
+      end
+    end
+    let(:tool) do
+      AgentTrail::ToolCall.new(name: "charge", origin: "LOCAL", started_at: started_at, finished_at: started_at + 1,
+        args: {"card" => 4111111111111111, "amount" => 12.5, "a@example.com" => "x"}, result: {"ok" => true})
+    end
+
+    it "redacts numbers and hash keys as it does strings, and keeps other numbers as numbers" do
+      args = described_class.new(config: config, context: context).tool_rows(tool).first["content"]["args"]
+
+      expect(args).to eq("card" => "[card]", "amount" => 12.5, "[email]" => "x")
     end
   end
 

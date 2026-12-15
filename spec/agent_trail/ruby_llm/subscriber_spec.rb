@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "securerandom"
+
 require "stringio"
 
 # These fakes have only what the subscriber reads from RubyLLM 2.2.3's
@@ -185,6 +187,20 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
 
       expect(kept_per_trace.uniq).to contain_exactly(0, 6)
       expect(kept_per_trace.count(6)).to be_within(40).of(100)
+    end
+
+    it "samples by the random end of trace IDs that begin with a timestamp, like AWS X-Ray's" do
+      require "opentelemetry"
+      kept = Array.new(200) do |i|
+        id = format("%08x", Time.now.to_i + i) + SecureRandom.hex(12)
+        span = OpenTelemetry::Trace.non_recording_span(OpenTelemetry::Trace::SpanContext.new(trace_id: [id].pack("H*")))
+        OpenTelemetry::Trace.with_span(span) do
+          AgentTrail.with_context(session_id: "c") { sampled_subscriber(0.0).call(event) }
+        end
+        written.size.positive?.tap { written.clear }
+      end
+
+      expect(kept.count(true)).to be_within(40).of(100)
     end
 
     it "keeps everything at 1 and nothing at 0" do

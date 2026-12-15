@@ -192,6 +192,19 @@ RSpec.describe "AgentTrail::Context.current_run" do
       expect(events.first[:context]).to eq(session_id: "c-1")
     end
 
+    it "reports a block stopped by an exception outside StandardError as an error" do
+      events = invocations do
+        expect do
+          AgentTrail.with_context(session_id: "c-1") do
+            AgentTrail::Context.record!
+            raise Interrupt
+          end
+        end.to raise_error(Interrupt)
+      end
+
+      expect(events.first[:invocation].error).to be_an(Interrupt)
+    end
+
     it "keeps the block's own error when a subscriber fails" do
       failing = ActiveSupport::Notifications.subscribe("invocation.agent_trail") { raise IOError }
       expect do

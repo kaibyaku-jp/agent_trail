@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
+require "ipaddr"
 require "json"
 require "net/http"
+require "resolv"
 
 module AgentTrail
   # Credentials for BigQuery from Workload Identity Federation on AWS ECS and
@@ -21,7 +23,14 @@ module AgentTrail
   # environment variables set, or outside a container, googleauth's own lookup
   # runs as before.
   module EcsCredentials
-    ECS_HOST = "http://169.254.170.2"
+    ECS_HOST = "169.254.170.2"
+
+    # Where AWS SDKs let the endpoint be over plain http: loopback, and the
+    # ECS and EKS container hosts.
+    LOCAL_ADDRESSES = [
+      IPAddr.new("127.0.0.0/8"), IPAddr.new("::1"),
+      IPAddr.new("169.254.170.2"), IPAddr.new("169.254.170.23"), IPAddr.new("fd00:ec2::23")
+    ].freeze
 
     class Error < AgentTrail::Error; end
 
@@ -48,7 +57,7 @@ module AgentTrail
       request = Net::HTTP::Get.new(uri)
       token = authorization_token(env)
       request["Authorization"] = token if token
-      response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 2, read_timeout: 5) do |http|
+      response = Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https", open_timeout: 2, read_timeout: 5) do |http|
         http.request(request)
       end
       raise Error, "container credentials endpoint answered #{response.code}" unless response.is_a?(Net::HTTPSuccess)
@@ -57,12 +66,37 @@ module AgentTrail
       {access_key_id: body.fetch("AccessKeyId"), secret_access_key: body.fetch("SecretAccessKey"), session_token: body["Token"]}
     end
 
+    # The endpoint, checked as the AWS SDKs check it, since the
+    # authorization token is sent to it: a relative URI is a path on the
+    # ECS host, and a full URI over plain http must name a local address.
     def container_uri(env)
       if (relative = env["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"].to_s) != ""
-        URI(ECS_HOST + relative)
+        unless relative.start_with?("/")
+          raise Error, "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI must be a path starting with /"
+        end
+        URI("http://#{ECS_HOST}#{relative}")
       elsif (full = env["AWS_CONTAINER_CREDENTIALS_FULL_URI"].to_s) != ""
-        URI(full)
+        full_uri(full)
       end
+    end
+
+    def full_uri(value)
+      uri = URI(value)
+      return uri if uri.is_a?(URI::HTTPS)
+      return uri if uri.is_a?(URI::HTTP) && local?(uri.hostname)
+
+      raise Error, "AWS_CONTAINER_CREDENTIALS_FULL_URI must use https, or http to a loopback, ECS or EKS address"
+    rescue URI::InvalidURIError
+      raise Error, "AWS_CONTAINER_CREDENTIALS_FULL_URI is not a valid URI"
+    end
+
+    def local?(host)
+      addresses = begin
+        [IPAddr.new(host)]
+      rescue IPAddr::InvalidAddressError
+        Resolv.getaddresses(host).map { |address| IPAddr.new(address) }
+      end
+      !addresses.empty? && addresses.all? { |address| LOCAL_ADDRESSES.any? { |range| range.include?(address) } }
     end
 
     def authorization_token(env)

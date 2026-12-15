@@ -197,13 +197,16 @@ module AgentTrail
       # Keeps or drops whole conversations: inside with_context the choice
       # follows the trace_id, so every call of a trace gets the same answer.
       # A call outside any block is a trace of its own and is drawn at random.
+      # It reads the trace ID's last 8 hex digits: an ID taken from an
+      # OpenTelemetry span may begin with a timestamp, as AWS X-Ray's do,
+      # but ends in random digits.
       def sampled?(run)
         rate = @config.sample_rate
         return true if rate >= 1
         return false if rate <= 0
         return @random.rand < rate unless run
 
-        run.trace_id[0, 8].to_i(16) < (rate * 0x1_0000_0000)
+        run.trace_id[-8, 8].to_i(16) < (rate * 0x1_0000_0000)
       end
 
       def llm_call(event, run)
