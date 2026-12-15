@@ -9,6 +9,7 @@ require_relative "agent_trail/llm_call"
 require_relative "agent_trail/row_builder"
 require_relative "agent_trail/ruby_llm/subscriber"
 require_relative "agent_trail/job_context"
+require_relative "agent_trail/bigquery_writer"
 
 # Records LLM events from Rails apps in the BigQuery Agent Analytics
 # agent_events format. See docs/concept.md for the plan.

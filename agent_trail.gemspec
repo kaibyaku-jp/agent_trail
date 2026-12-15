@@ -18,4 +18,5 @@ Gem::Specification.new do |spec|
   spec.files = Dir.glob(["lib/**/*.rb", "README.md", "LICENSE", "CHANGELOG.md"], base: __dir__)
 
   spec.add_dependency "activesupport", ">= 7.1"
+  spec.add_dependency "google-cloud-bigquery", "~> 1.50"
 end
