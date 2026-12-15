@@ -284,6 +284,40 @@ end
 when agent_trail should not use the app's Application Default Credentials.
 
 
+## Performance
+
+Measured with [bench/run.rb](bench/run.rb) on an Apple M5, Ruby 3.4,
+RubyLLM 2.2.3. It runs the real RubyLLM against a local fake model server,
+so the numbers are agent_trail's own cost, not a model's.
+
+**On the request.** The thread that called the model spends about 0.3 ms
+in agent_trail for one agent turn of 14 rows (two model calls, a sub-agent
+and its call, a tool call), with or without `capture_content`, and about
+0.1 ms for one call at the end of a 40-message conversation. Counting
+ActiveSupport::Notifications' own work, a whole turn takes 0.3 to 0.9 ms
+longer. A model call takes hundreds of milliseconds or more.
+
+**While BigQuery is down.** Rows wait in a buffer of at most 10,000 rows
+and 50 MB of row data, and the rest is dropped at under 5 µs a row, with
+one log line a minute. In a test that kept BigQuery hanging while 800,000
+rows came in, the buffer held steady and the process grew by:
+
+| Rows | Rows held | Process growth |
+| --- | --- | --- |
+| about 1 KB (short replies) | 10,000 | about 35 MB |
+| with replies of about 20 KB | 9,748 (the 50 MB limit) | about 130 MB |
+
+Ruby's objects take more room than the row data, and the memory allocator
+keeps some freed memory. The growth levels off; it is not a leak.
+
+**At exit.** `AgentTrail.stop`, which runs at exit, sends what is
+buffered and waits up to 10 seconds. From the machine above, BigQuery took
+about 0.2 s for each insertAll of 500 rows, so even a full buffer of 10,000
+rows was sent in about 4 s. Usually the buffer holds only the last few
+seconds of rows. If BigQuery hangs, exit is delayed by the full 10
+seconds and the buffered rows are lost.
+
+
 ## Privacy
 
 - Without `capture_content`, no prompt, reply or exception message is

@@ -38,6 +38,17 @@ BUNDLE_GEMFILE=gemfiles/rails_7_1.gemfile bundle exec rspec
 local fake of the OpenAI API (`spec/support/fake_openai.rb`), so it needs no
 key or network and runs with the other specs.
 
+`bench/run.rb` measures what agent_trail costs an app: time on the request,
+memory while BigQuery is down, and the wait at exit. It also uses the fake
+server and a fake table. Set `AGENT_TRAIL_BQ_PROJECT` and
+`AGENT_TRAIL_BQ_DATASET` to also time the real insertAll (it writes 10,000
+rows to that dataset). Update the README's Performance section when the
+numbers change:
+
+```sh
+bundle exec ruby bench/run.rb
+```
+
 The BigQuery specs in `spec/integration` write to
 [bigquery-emulator](https://github.com/goccy/bigquery-emulator) and are
 skipped unless it is running. No Google Cloud account is needed:

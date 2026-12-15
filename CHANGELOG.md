@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- `bench/run.rb` and a Performance section in the README with what it
+  measured.
+
 ## 0.1.1 - 2026-12-16
 
 ### Fixed
