@@ -72,13 +72,13 @@ module AgentTrail
 
     def error_row(call, ids)
       @truncated = false
-      message = call.error.is_a?(Exception) ? "#{call.error.class}: #{call.error.message}" : call.error.to_s
+      message = error_message(call.error)
       row(
         "LLM_ERROR", call.finished_at, ids,
         attributes: attributes("model" => call.model),
         latency_ms: {"total_ms" => duration_ms(call)}.compact,
         status: "ERROR",
-        error_message: text(message)
+        error_message: message
       )
     end
 
@@ -125,11 +125,31 @@ module AgentTrail
       call.input_tokens + call.output_tokens
     end
 
+    # Error messages often quote what the user sent, so without
+    # capture_content only the class is kept.
+    def error_message(error)
+      name = error.is_a?(Exception) ? error.class.name : "Error"
+      return name unless @config.capture_content
+
+      "#{name}: #{text(error.is_a?(Exception) ? error.message : error.to_s)}"
+    end
+
     def text(value)
       return if value.nil?
-      value = value.to_s
+      value = valid_utf8(value.to_s)
       value = @config.redact.call(value) if @config.redact
       cut(value)
+    end
+
+    # Bytes that are not UTF-8 would make the whole row unwritable; they
+    # become U+FFFD instead.
+    def valid_utf8(value)
+      return value if value.encoding == Encoding::UTF_8 && value.valid_encoding?
+      if value.valid_encoding? && value.encoding != Encoding::BINARY
+        return value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+      end
+
+      value.dup.force_encoding(Encoding::UTF_8).scrub
     end
 
     def cut(value)

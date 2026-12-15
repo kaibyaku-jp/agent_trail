@@ -44,7 +44,8 @@ module AgentTrail
         rows = RowBuilder.new(config: @config, context: context).rows_for(llm_call(event, run))
         @sink.call(rows)
       rescue => e
-        @logger.warn("agent_trail dropped an LLM call: #{e.class}: #{e.message}")
+        # The class only: a message from redact or the sink may quote the text.
+        @logger.warn("agent_trail dropped an LLM call: #{e.class}")
       end
 
       private

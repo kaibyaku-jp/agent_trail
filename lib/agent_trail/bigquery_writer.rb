@@ -13,9 +13,9 @@ module AgentTrail
   #   AgentTrail::RubyLLM::Subscriber.subscribe(sink: writer)
   #   at_exit { writer.close }
   #
-  # The buffer is bounded. While BigQuery is slow or down, rows beyond
-  # max_pending_rows are dropped and counted in the log, so an outage costs
-  # log rows, never the app's memory. (The gem's own Table#insert_async
+  # The buffer is bounded by rows and by bytes. While BigQuery is slow or
+  # down, rows beyond max_pending_rows or max_pending_bytes are dropped and
+  # counted in the log, so an outage costs log rows, not the app's memory. (The gem's own Table#insert_async
   # queues batches without a limit, which is why this class does not use it.)
   #
   # Each row's event_id goes to BigQuery as its insertId, so a batch the
@@ -27,6 +27,7 @@ module AgentTrail
       max_bytes: 5_000_000,        # bytes per request; BigQuery's limit is 10 MB
       interval: 5,                 # seconds a row may wait for a fuller batch
       max_pending_rows: 10_000,    # rows held while BigQuery is slow or down
+      max_pending_bytes: 50_000_000, # and their size, as rows with text can be MBs
       timeout: 15,                 # seconds per HTTP request
       retries: 3                   # retries of rate-limit and backend errors
     }.freeze
@@ -44,6 +45,7 @@ module AgentTrail
       @config = config
       @logger = logger || Logger.new($stderr, progname: "agent_trail")
       @table = table
+      @own_table = table.nil?
       @options = DEFAULTS.merge(options)
       @mutex = Mutex.new
       @wakeup = ConditionVariable.new
@@ -62,13 +64,16 @@ module AgentTrail
           return
         end
         reset_buffer if @pid != Process.pid # a forked worker starts empty
-        if @buffer.size + pending.size > @options[:max_pending_rows]
+        bytes = pending.sum(&:bytes)
+        if @buffer.size + pending.size > @options[:max_pending_rows] ||
+            @buffered_bytes + bytes > @options[:max_pending_bytes]
           count_dropped(pending.size, "BigQuery is not keeping up")
           return
         end
 
         @oldest_at ||= monotonic_now
         @buffer.concat(pending)
+        @buffered_bytes += bytes
         @thread = Thread.new { run } unless @thread&.alive?
         @wakeup.signal if @buffer.size >= @options[:max_rows]
       end
@@ -107,6 +112,8 @@ module AgentTrail
 
     def reset_buffer
       @buffer = []
+      @buffered_bytes = 0
+      @table = nil if @own_table # a forked worker must not share the parent's HTTP client
       @oldest_at = nil
       @flush = false
       @thread = nil
@@ -158,6 +165,7 @@ module AgentTrail
         count += 1
       end
       batch = @buffer.shift(count)
+      @buffered_bytes -= bytes
       @oldest_at = @buffer.empty? ? nil : monotonic_now
       @flush = false if @buffer.empty?
       batch

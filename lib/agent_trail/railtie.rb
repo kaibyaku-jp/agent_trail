@@ -5,9 +5,15 @@ module AgentTrail
   #
   # - every ActiveJob job carries the with_context values (JobContext);
   # - after the app's initializers ran, RubyLLM calls are recorded to
-  #   BigQuery (AgentTrail.start), unless config.enabled is false;
+  #   BigQuery (AgentTrail.start), unless config.enabled is false, which is
+  #   the default in the test environment;
   # - rails agent_trail:create_table creates the table.
   class Railtie < ::Rails::Railtie
+    # Tests never write to BigQuery unless an initializer turns it on.
+    initializer "agent_trail.defaults", before: :load_config_initializers do
+      AgentTrail.config.enabled = false if Rails.env.test?
+    end
+
     initializer "agent_trail.active_job" do
       ActiveSupport.on_load(:active_job) { include AgentTrail::JobContext }
     end

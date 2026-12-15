@@ -136,7 +136,7 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
   it "writes LLM_ERROR when the call raised, and lets the error reach the app" do
     expect { chat(raise_error: ArgumentError.new("bad model")) }.to raise_error(ArgumentError, "bad model")
 
-    expect(written.last).to include("event_type" => "LLM_ERROR", "status" => "ERROR", "error_message" => "ArgumentError: bad model")
+    expect(written.last).to include("event_type" => "LLM_ERROR", "status" => "ERROR", "error_message" => "ArgumentError")
   end
 
   it "writes nothing when disabled" do
@@ -203,7 +203,8 @@ RSpec.describe AgentTrail::RubyLLM::Subscriber do
     failing_subscription = ActiveSupport::Notifications.subscribe("chat.ruby_llm", failing)
 
     expect { AgentTrail.with_context(prompt_version: "v1") { chat } }.not_to raise_error
-    expect(log.string).to include("agent_trail dropped an LLM call: IOError: disk full")
+    expect(log.string).to include("agent_trail dropped an LLM call: IOError\n")
+    expect(log.string).not_to include("disk full")
   ensure
     ActiveSupport::Notifications.unsubscribe(failing_subscription)
   end
