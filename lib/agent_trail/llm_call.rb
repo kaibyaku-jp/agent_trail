@@ -5,6 +5,8 @@ module AgentTrail
   # saw it. Times are Time objects; token counts may be nil when the
   # provider does not report them. error is the exception or message when
   # the call failed. agent overrides config.agent_name for this call.
+  # span_id, when set, is the call's span from the client library's own
+  # tracing; otherwise a new one is made.
   #
   # input_tokens counts the whole prompt, cached tokens included, as the
   # ADK plugin's prompt_token_count does; cached_tokens is the part served
@@ -15,7 +17,7 @@ module AgentTrail
     :system_prompt, :messages, :response_text,
     :input_tokens, :output_tokens, :finish_reason, :error,
     :trace_id, :parent_span_id, :invocation_id, :agent,
-    :cached_tokens, :thinking_tokens, :tools, :llm_config
+    :cached_tokens, :thinking_tokens, :tools, :llm_config, :span_id
   )
 
   # One finished tool call. origin is the ADK tool_origin: LOCAL, MCP or
@@ -23,7 +25,7 @@ module AgentTrail
   # returned instead of a result.
   ToolCall = Struct.new(
     :name, :origin, :args, :result, :error, :started_at, :finished_at,
-    :trace_id, :parent_span_id, :invocation_id, :agent
+    :trace_id, :parent_span_id, :invocation_id, :agent, :span_id
   )
 
   # One run of an agent: RubyLLM's agent.ruby_llm event. instruction is the
@@ -32,6 +34,10 @@ module AgentTrail
     :name, :description, :model, :instruction, :sub_agents, :started_at, :finished_at, :error,
     :trace_id, :span_id, :parent_span_id, :invocation_id
   )
+
+  # An error known only by its type, such as "overloaded_error", as a client
+  # library's tracing reports it. It holds no message.
+  ErrorType = Data.define(:name)
 
   # One outermost with_context block that recorded at least one call.
   Invocation = Struct.new(:trace_id, :span_id, :invocation_id, :started_at, :finished_at, :error)
