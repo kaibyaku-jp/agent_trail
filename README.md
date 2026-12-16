@@ -149,7 +149,10 @@ end
 Calls made with the anthropic gem, Anthropic's official SDK, are recorded
 from the OpenTelemetry spans the gem makes itself: model calls, streams with
 their time to first token, and the tool runner as an agent with its calls
-and tool runs. `with_context` ties them to a conversation the same way.
+and tool runs, from `Anthropic::Client` and from its Bedrock, Vertex and
+other clients. `with_context` ties them to a conversation the same way. A
+call belongs to the block it started in, so a stream read after the block,
+or while another user's block runs, is still recorded as the first user's.
 
 The gem makes spans only through an OpenTelemetry SDK, so add
 `opentelemetry-sdk` to your Gemfile. If the app already sets up
@@ -167,8 +170,18 @@ client = Anthropic::Client.new(
 ```
 
 The gem puts prompt and reply text on its spans only with
-`content_mode: :content`. Error rows keep only the error type the gem
-reports, such as `overloaded_error`.
+`content_mode: :content`. Error rows keep the error type the gem reports,
+such as `overloaded_error`, and, for a tool that failed, what the tool said
+when `capture_content` is on. Response and error rows also keep Anthropic's
+`request_id`, which its support asks for, and how many times the client
+retried (`retries`), a sign of rate limits.
+
+On the app's own provider its sampler decides first: a call in a trace it
+drops is not recorded, whatever `sample_rate` says. agent_trail's provider
+keeps every span, and ignores the `OTEL_` variables that limit or sample
+the app's own tracing, so `sample_rate` alone decides. If the app's
+OpenTelemetry cuts long attributes, the text that is left is kept and the
+row is marked `is_truncated`.
 
 ### Time to First Token
 

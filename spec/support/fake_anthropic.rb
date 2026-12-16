@@ -7,13 +7,16 @@ require "webrick"
 # can run end to end without a network or a key. It answers by what the
 # request holds: when it offers a tool and the last message is not a tool
 # result it calls the tool, and otherwise it answers. The model "overloaded"
-# gets a 529. Streamed replies wait FIRST_CHUNK_DELAY before the first event.
+# gets a 529, and "overloaded-once" a 529 on every other request. Each
+# response has a request-id header, REQUEST_ID. Streamed replies wait FIRST_CHUNK_DELAY before the first event.
 class FakeAnthropic
   FIRST_CHUNK_DELAY = 0.2
   USAGE = {input_tokens: 50, output_tokens: 7, cache_read_input_tokens: 10, cache_creation_input_tokens: 0}.freeze
   ANSWER = "Order 7 was charged twice."
+  REQUEST_ID = "req_fake_1"
 
   def initialize
+    @requests = 0
     @server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, Logger: WEBrick::Log.new(File::NULL), AccessLog: [])
     @server.mount_proc("/") { |req, res| respond(JSON.parse(req.body), res) }
     @thread = Thread.new { @server.start }
@@ -29,7 +32,9 @@ class FakeAnthropic
   private
 
   def respond(request, res)
+    res["request-id"] = REQUEST_ID
     return overloaded(res) if request["model"] == "overloaded"
+    return overloaded(res) if request["model"] == "overloaded-once" && (@requests += 1).odd?
 
     message = reply_for(request)
     if request["stream"]

@@ -40,12 +40,12 @@ module AgentTrail
       described = {"tool" => tool.name.to_s, "tool_origin" => tool.origin}
       latency = {"total_ms" => duration_ms(tool)}.compact
 
-      @truncated = false
+      @truncated = tool.truncated ? true : false
       args = described.merge(capture("args" => tool.args))
       starting = row("TOOL_STARTING", tool.started_at, ids, agent: tool.agent, content: args,
         attributes: attributes({}))
 
-      @truncated = false
+      @truncated = tool.truncated ? true : false
       finished = if tool.error
         row("TOOL_ERROR", tool.finished_at, ids, agent: tool.agent, content: described.merge(capture("args" => tool.args)),
           attributes: attributes({}), latency_ms: latency, status: "ERROR", error_message: error_message(tool.error))
@@ -138,7 +138,7 @@ module AgentTrail
     end
 
     def request_row(call, ids)
-      @truncated = false
+      @truncated = call.truncated ? true : false
       content = if @config.capture_content
         captured = {
           "system_prompt" => text(call.system_prompt),
@@ -159,7 +159,7 @@ module AgentTrail
     end
 
     def response_row(call, ids)
-      @truncated = false
+      @truncated = call.truncated ? true : false
       usage = {"prompt" => call.input_tokens, "completion" => call.output_tokens, "total" => total_tokens(call)}.compact
       content = {}
       content["response"] = text(call.response_text) if @config.capture_content && call.response_text
@@ -179,18 +179,19 @@ module AgentTrail
         attributes: attributes(
           "model_version" => call.model,
           "usage_metadata" => usage_metadata.empty? ? nil : usage_metadata,
-          "finish_reason" => call.finish_reason&.to_s
+          "finish_reason" => call.finish_reason&.to_s,
+          **request_attributes(call)
         ),
         latency_ms: latency(call)
       )
     end
 
     def error_row(call, ids)
-      @truncated = false
+      @truncated = call.truncated ? true : false
       message = error_message(call.error)
       row(
         "LLM_ERROR", call.finished_at, ids, agent: call.agent,
-        attributes: attributes("model" => call.model),
+        attributes: attributes("model" => call.model, **request_attributes(call)),
         latency_ms: {"total_ms" => duration_ms(call)}.compact,
         status: "ERROR",
         error_message: message
@@ -240,6 +241,12 @@ module AgentTrail
       ).compact
     end
 
+    # The provider's request ID and the client's retries, when it reports
+    # them: what its support asks for, and a sign of rate limits.
+    def request_attributes(call)
+      {"request_id" => text(call.request_id), "retries" => call.retries}.compact
+    end
+
     def latency(call)
       {"total_ms" => duration_ms(call), "time_to_first_token_ms" => call.time_to_first_token_ms}.compact
     end
@@ -257,7 +264,11 @@ module AgentTrail
     # Error messages often quote what the user sent, so without
     # capture_content only the class is kept.
     def error_message(error)
-      return text(error.name) if error.is_a?(ErrorType)
+      if error.is_a?(ErrorType)
+        return text(error.name) unless @config.capture_content && error.message
+
+        return text("#{error.name}: #{error.message}")
+      end
 
       name = error.is_a?(Exception) ? error.class.name : "Error"
       return name unless @config.capture_content

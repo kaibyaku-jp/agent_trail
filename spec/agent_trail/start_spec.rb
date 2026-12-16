@@ -45,6 +45,27 @@ RSpec.describe "AgentTrail.start" do
     expect(listening?).to be(false)
   end
 
+  context "with the anthropic gem loaded" do
+    before do
+      require "anthropic"
+      AgentTrail.configure { |c| c.dataset_id = "analytics" }
+    end
+
+    it "says how to record its clients when the app sets up no OpenTelemetry SDK" do
+      allow(AgentTrail::Anthropic).to receive(:attach).and_return(false)
+      AgentTrail.start(logger: logger)
+
+      expect(log.string).to include("AgentTrail::Anthropic.tracer_provider")
+    end
+
+    it "says nothing when the processor is on the app's provider" do
+      allow(AgentTrail::Anthropic).to receive(:attach).and_return(true)
+      AgentTrail.start(logger: logger)
+
+      expect(log.string).to be_empty
+    end
+  end
+
   it "warns and does nothing without a dataset" do
     expect(AgentTrail.start(logger: logger)).to be(false)
     expect(listening?).to be(false)

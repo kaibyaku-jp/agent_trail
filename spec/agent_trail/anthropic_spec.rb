@@ -39,6 +39,45 @@ RSpec.describe AgentTrail::Anthropic do
       expect(rows.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE])
     end
 
+    context "with a fresh provider" do
+      let(:rows) { [] }
+
+      before { allow(AgentTrail).to receive(:writer).and_return(->(written) { rows.concat(written) }) }
+
+      def fresh_provider
+        described_class.send(:private_provider).tap { |p| p.add_span_processor(described_class.processor) }
+      end
+
+      it "keeps spans under a parent that the app's tracing did not sample" do
+        unsampled = OpenTelemetry::Trace.non_recording_span(OpenTelemetry::Trace::SpanContext.new(
+          trace_flags: OpenTelemetry::Trace::TraceFlags::DEFAULT
+        ))
+        OpenTelemetry::Context.with_current(OpenTelemetry::Trace.context_with_span(unsampled)) do
+          anthropic_span(fresh_provider)
+        end
+
+        expect(rows.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE])
+      end
+
+      it "ignores the sampler and attribute limits that OTEL_ variables set for the app" do
+        env = {"OTEL_TRACES_SAMPLER" => "always_off", "OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT" => "40"}
+        provider = with_env(env) { fresh_provider }
+        provider.tracer(AgentTrail::Anthropic::SpanProcessor::SCOPE).in_span("anthropic.messages.create",
+          attributes: {"gen_ai.operation.name" => "chat", "gen_ai.request.model" => "m" * 100}) { nil }
+
+        expect(rows.map { |r| r["event_type"] }).to eq(%w[LLM_REQUEST LLM_RESPONSE])
+        expect(rows.first["attributes"]["model"]).to eq("m" * 100)
+      end
+
+      def with_env(values)
+        saved = values.keys.to_h { |k| [k, ENV[k]] }
+        values.each { |k, v| ENV[k] = v }
+        yield
+      ensure
+        saved.each { |k, v| ENV[k] = v }
+      end
+    end
+
     it "records nothing while agent_trail is stopped" do
       allow(AgentTrail).to receive(:writer).and_return(nil)
 
