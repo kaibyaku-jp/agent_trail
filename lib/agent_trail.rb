@@ -9,11 +9,13 @@ end
 require_relative "agent_trail/configuration"
 require_relative "agent_trail/ids"
 require_relative "agent_trail/context"
+require_relative "agent_trail/sampling"
 require_relative "agent_trail/first_chunk"
 require_relative "agent_trail/schema"
 require_relative "agent_trail/llm_call"
 require_relative "agent_trail/row_builder"
 require_relative "agent_trail/ruby_llm/subscriber"
+require_relative "agent_trail/anthropic"
 require_relative "agent_trail/job_context"
 require_relative "agent_trail/bigquery_writer"
 require_relative "agent_trail/table_creator"
@@ -69,7 +71,8 @@ module AgentTrail
       end
     end
 
-    # Records RubyLLM calls to BigQuery: subscribes a BigQueryWriter and
+    # Records RubyLLM calls, and the anthropic gem's (see
+    # AgentTrail::Anthropic), to BigQuery: subscribes a BigQueryWriter and
     # stops it, sending what is buffered, when the process exits. Rails apps
     # get this from the Railtie; call it yourself elsewhere. Does nothing
     # when disabled, when already started, or, with a warning, when no
@@ -85,6 +88,8 @@ module AgentTrail
 
         @writer = BigQueryWriter.new(config: config, logger: logger)
         @subscription = RubyLLM::Subscriber.subscribe(sink: @writer, config: config, logger: logger)
+        Anthropic.processor.logger = logger if logger
+        Anthropic.attach
         unless @at_exit_registered
           at_exit { AgentTrail.stop }
           @at_exit_registered = true
@@ -92,6 +97,9 @@ module AgentTrail
         true
       end
     end
+
+    # The writer AgentTrail.start started; nil when stopped.
+    attr_reader :writer # :nodoc:
 
     # Stops recording and sends what is buffered, waiting up to timeout
     # seconds.

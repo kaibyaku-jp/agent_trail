@@ -32,8 +32,9 @@ cost the most.
 
 ### Hooks In, Changes Nothing
 
-It listens to RubyLLM's ActiveSupport::Notifications events, with no
-patches to RubyLLM or Rails. Your code changes only where you name a
+It listens to RubyLLM's ActiveSupport::Notifications events and reads the
+anthropic gem's OpenTelemetry spans, with no patches to either gem or to
+Rails. Your code changes only where you name a
 session, user or prompt version, and jobs enqueued inside carry them along.
 
 ### Never Slows the App
@@ -56,6 +57,9 @@ not to read them.
 * Rails (or ActiveSupport) 7.1 or later, tested on 7.1, 7.2, 8.0 and 8.1
 
 * RubyLLM 2.2, tested against 2.2.3
+
+* The anthropic gem (Anthropic's official SDK) 2.21 or later, with
+  opentelemetry-sdk, tested against 2.21.0
 
 
 ## What It Records
@@ -139,6 +143,32 @@ AgentTrail.with_context(session_id: conversation.id, user_id: current_user.id,
   SummarizeJob.perform_later(conversation)  # the job's calls join the same trace
 end
 ```
+
+### With the anthropic Gem
+
+Calls made with the anthropic gem, Anthropic's official SDK, are recorded
+from the OpenTelemetry spans the gem makes itself: model calls, streams with
+their time to first token, and the tool runner as an agent with its calls
+and tool runs. `with_context` ties them to a conversation the same way.
+
+The gem makes spans only through an OpenTelemetry SDK, so add
+`opentelemetry-sdk` to your Gemfile. If the app already sets up
+OpenTelemetry (`OpenTelemetry::SDK.configure`) before agent_trail starts,
+nothing else is needed. Otherwise, give the client agent_trail's own tracer
+provider, which sends nowhere else:
+
+```ruby
+client = Anthropic::Client.new(
+  open_telemetry: {
+    tracer_provider: AgentTrail::Anthropic.tracer_provider,
+    traces: {content_mode: :content}  # only with capture_content
+  }
+)
+```
+
+The gem puts prompt and reply text on its spans only with
+`content_mode: :content`. Error rows keep only the error type the gem
+reports, such as `overloaded_error`.
 
 ### Time to First Token
 

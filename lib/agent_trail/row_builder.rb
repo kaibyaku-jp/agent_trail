@@ -17,7 +17,7 @@ module AgentTrail
     end
 
     def rows_for(call)
-      span_id = Ids.span_id
+      span_id = call.span_id || Ids.span_id
       ids = {
         trace_id: call.trace_id || Ids.trace_id,
         span_id: span_id,
@@ -33,7 +33,7 @@ module AgentTrail
     def tool_rows(tool)
       ids = {
         trace_id: tool.trace_id || Ids.trace_id,
-        span_id: Ids.span_id,
+        span_id: tool.span_id || Ids.span_id,
         parent_span_id: tool.parent_span_id,
         invocation_id: tool.invocation_id
       }
@@ -140,10 +140,11 @@ module AgentTrail
     def request_row(call, ids)
       @truncated = false
       content = if @config.capture_content
-        {
+        captured = {
           "system_prompt" => text(call.system_prompt),
-          "prompt" => Array(call.messages).map { |m| {"role" => m[:role].to_s, "content" => text(m[:content])} }
+          "prompt" => call.messages&.map { |m| {"role" => m[:role].to_s, "content" => text(m[:content])} }
         }.compact
+        captured unless captured.empty?
       end
 
       row(
@@ -256,6 +257,8 @@ module AgentTrail
     # Error messages often quote what the user sent, so without
     # capture_content only the class is kept.
     def error_message(error)
+      return text(error.name) if error.is_a?(ErrorType)
+
       name = error.is_a?(Exception) ? error.class.name : "Error"
       return name unless @config.capture_content
 

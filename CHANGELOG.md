@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- Calls made with the anthropic gem, from the OpenTelemetry spans the gem
+  makes: model calls (streams included), and its tool runner as an agent
+  with its calls and tool runs (`AgentTrail::Anthropic`).
+
 ## 0.2.0 - 2026-12-16
 
 ### Changed
