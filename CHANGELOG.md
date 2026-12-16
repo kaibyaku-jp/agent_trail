@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-16
+
 ### Changed
 
 - The writer holds at most 10 MB of rows while BigQuery is down, down
