@@ -68,10 +68,9 @@ module AgentTrail
     private
 
     def limit(name, value)
-      unless value.nil? || (value.is_a?(Integer) && value.positive?)
-        raise ArgumentError, "#{name} must be a positive integer or nil, got #{value.inspect}"
-      end
-      value
+      return value if value.nil? || (value.is_a?(Integer) && value.positive?)
+
+      raise ArgumentError, "#{name} must be a positive integer or nil, got #{value.inspect}"
     end
   end
 end
