@@ -23,3 +23,6 @@ gem "anthropic", "~> 2.21"
 
 # Ids reads the current OpenTelemetry span when the app loads OpenTelemetry.
 gem "opentelemetry-sdk", "~> 1.5"
+
+# The OpenAI specs run the real openai gem against a local fake server.
+gem "openai", "~> 1.14"

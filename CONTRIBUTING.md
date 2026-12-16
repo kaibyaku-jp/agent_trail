@@ -38,7 +38,8 @@ BUNDLE_GEMFILE=gemfiles/rails_7_1.gemfile bundle exec rspec
 local fake of the OpenAI API (`spec/support/fake_openai.rb`), so it needs no
 key or network and runs with the other specs.
 `spec/integration/anthropic_spec.rb` does the same for the anthropic gem,
-with `spec/support/fake_anthropic.rb`.
+with `spec/support/fake_anthropic.rb`, and `spec/integration/openai_spec.rb`
+for the openai gem, with the same fake OpenAI server.
 
 With an Anthropic API key, `bench/anthropic_live.rb` checks the anthropic
 adapter against the real API: a call, a stream, a tool runner and a failed

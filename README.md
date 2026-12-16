@@ -10,7 +10,8 @@ The tables, views and SQL written for the
 work on Rails apps unchanged.
 
 > **Status:** beta. It has been run against real BigQuery and real RubyLLM;
-> the real anthropic gem has been run against a local stand-in of its API.
+> the real anthropic and openai gems have been run against local stand-ins
+> of their APIs.
 > Until 1.0 minor versions may change how things work;
 > [CHANGELOG.md](CHANGELOG.md) says what changed. The design, in Japanese,
 > is in [docs/concept.md](docs/concept.md).
@@ -35,7 +36,9 @@ cost the most.
 
 It listens to RubyLLM's ActiveSupport::Notifications events and reads the
 anthropic gem's OpenTelemetry spans, with no patches to either gem or to
-Rails. Your code changes only where you name a
+Rails. The openai gem has no such events, so agent_trail puts a module in
+front of the one method every call goes through, and leaves what the gem
+sends and returns as it was. Your code changes only where you name a
 session, user or prompt version, and jobs enqueued inside carry them along.
 
 ### Never Slows the App
@@ -61,6 +64,9 @@ not to read them.
 
 * The anthropic gem (Anthropic's official SDK) 2.21 or later, with
   opentelemetry-sdk, tested against 2.21.0
+
+* The openai gem (OpenAI's official SDK), tested against 1.14.0. The
+  ruby-openai gem is a different library and is not recorded
 
 
 ## What It Records
@@ -183,6 +189,32 @@ keeps every span, and ignores the `OTEL_` variables that limit or sample
 the app's own tracing, so `sample_rate` alone decides. If the app's
 OpenTelemetry cuts long attributes, the text that is left is kept and the
 row is marked `is_truncated`.
+
+### With the openai Gem
+
+Calls made with the openai gem, OpenAI's official SDK, are recorded too:
+chat completions and the Responses API, streams with their time to first
+token, and each call the chat tool runner (`run_tools`) makes. Nothing
+needs setting up: when the gem is loaded, `AgentTrail.start` puts a module
+in front of `OpenAI::Client#request`, which every call goes through, and
+other endpoints, such as embeddings, pass by untouched. An app that loads
+the gem after agent_trail starts calls `AgentTrail::OpenAI.install`.
+
+As with the anthropic gem, a call belongs to the `with_context` block it
+started in, so a stream read later, or in another user's block, is still
+recorded as the first user's. A stream is recorded when it ends: read to
+the end, left early, or failed, and, from `stream_raw`, also when closed
+unread. A stream from the gem's `stream` helpers that is closed before its
+end, and one that is never read or closed, is not recorded. Response and
+error rows keep the `request_id` and how many times the client retried; the
+app's own `on_call_finished` is still called. A call stopped by a timeout or
+an interrupt is recorded as an error.
+
+The API sends the token counts of a streamed chat completion only when
+asked, so pass `stream_options: {include_usage: true}` to have them
+recorded; agent_trail says so once when they are missing. With
+`capture_content`, images, audio and files in a prompt are kept as their
+type only, such as `[image_url]`, never their data.
 
 ### Time to First Token
 
