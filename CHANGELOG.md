@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- Calls made with the openai gem, OpenAI's official SDK: chat completions
+  and the Responses API, streams included, and each call of the chat tool
+  runner (`AgentTrail::OpenAI`). `AgentTrail.start` puts a module in front
+  of `OpenAI::Client#request` when the gem is loaded. A call belongs to the
+  `with_context` block it started in, even when its stream is read later.
+
 ## 0.3.0 - 2026-12-16
 
 ### Added

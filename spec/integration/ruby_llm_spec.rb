@@ -106,7 +106,8 @@ RSpec.describe "agent_trail with the real RubyLLM gem" do
     expect(request["attributes"]).to include("model" => "gpt-4o-mini", "tools" => ["real_ruby_llm_research_agent"])
     expect(response["attributes"]).to include(
       "finish_reason" => "tool_calls",
-      "usage_metadata" => {"prompt_token_count" => 50, "candidates_token_count" => 7, "total_token_count" => 57}
+      "usage_metadata" => {"prompt_token_count" => 50, "candidates_token_count" => 7, "total_token_count" => 57,
+                           "cached_content_token_count" => 20, "thoughts_token_count" => 3}
     )
     expect(rows.select { |r| r["event_type"] == "LLM_RESPONSE" }).to all(satisfy { |r| r["latency_ms"]["total_ms"] >= 0 })
   end

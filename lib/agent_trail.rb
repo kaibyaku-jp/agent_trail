@@ -16,6 +16,7 @@ require_relative "agent_trail/llm_call"
 require_relative "agent_trail/row_builder"
 require_relative "agent_trail/ruby_llm/subscriber"
 require_relative "agent_trail/anthropic"
+require_relative "agent_trail/openai"
 require_relative "agent_trail/job_context"
 require_relative "agent_trail/bigquery_writer"
 require_relative "agent_trail/table_creator"
@@ -71,12 +72,12 @@ module AgentTrail
       end
     end
 
-    # Records RubyLLM calls, and the anthropic gem's (see
-    # AgentTrail::Anthropic), to BigQuery: subscribes a BigQueryWriter and
-    # stops it, sending what is buffered, when the process exits. Rails apps
-    # get this from the Railtie; call it yourself elsewhere. Does nothing
-    # when disabled, when already started, or, with a warning, when no
-    # dataset is set. Returns true when it started.
+    # Records RubyLLM calls, and the anthropic and openai gems' (see
+    # AgentTrail::Anthropic and AgentTrail::OpenAI), to BigQuery: subscribes
+    # a BigQueryWriter and stops it, sending what is buffered, when the
+    # process exits. Rails apps get this from the Railtie; call it yourself
+    # elsewhere. Does nothing when disabled, when already started, or, with
+    # a warning, when no dataset is set. Returns true when it started.
     def start(logger: nil)
       @start_mutex.synchronize do
         return false if @writer || !config.enabled
@@ -93,6 +94,8 @@ module AgentTrail
           (logger || Logger.new($stderr)).info("agent_trail: no OpenTelemetry SDK is set up, so only Anthropic " \
             "clients given AgentTrail::Anthropic.tracer_provider are recorded")
         end
+        OpenAI.recorder.logger = logger if logger
+        OpenAI.install
         unless @at_exit_registered
           at_exit { AgentTrail.stop }
           @at_exit_registered = true
