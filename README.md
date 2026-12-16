@@ -83,7 +83,7 @@ messages that are new since the model last answered, unless you set
 `content_history = :full`.
 
 Rows are sent from a background thread in batches. If BigQuery is slow or
-down, at most 10,000 rows or 50 MB wait in memory and the rest are dropped,
+down, at most 10,000 rows or 10 MB wait in memory and the rest are dropped,
 with a count in the log: recording never slows down or stops the app.
 
 
@@ -115,6 +115,7 @@ AgentTrail.configure do |config|
   # config.capture_content = true            # store prompt and reply text
   # config.redact = ->(text) { text.gsub(/\S+@\S+/, "[email]") }
   # config.sample_rate = 0.1                 # keep 10% of conversations
+  # config.max_pending_bytes = 5_000_000      # rows held while BigQuery is down
 end
 ```
 
@@ -298,17 +299,22 @@ ActiveSupport::Notifications' own work, a whole turn takes 0.3 to 0.9 ms
 longer. A model call takes hundreds of milliseconds or more.
 
 **While BigQuery is down.** Rows wait in a buffer of at most 10,000 rows
-and 50 MB of row data, and the rest is dropped at under 5 µs a row, with
+and 10 MB of row data, and the rest is dropped at under 5 µs a row, with
 one log line a minute. In a test that kept BigQuery hanging while 800,000
-rows came in, the buffer held steady and the process grew by:
+rows came in, the buffer held steady and the process grew by (five runs
+each):
 
 | Rows | Rows held | Process growth |
 | --- | --- | --- |
-| about 1 KB (short replies) | 10,000 | about 35 MB |
-| with replies of about 20 KB | 9,748 (the 50 MB limit) | about 130 MB |
+| about 1 KB (short replies) | 10,000 (the row limit) | 33 to 37 MB |
+| with replies of about 20 KB | 1,950 (the 10 MB limit) | 38 to 82 MB |
 
 Ruby's objects take more room than the row data, and the memory allocator
-keeps some freed memory. The growth levels off; it is not a leak.
+keeps some of the memory freed by the rows it dropped, more in some runs
+than in others. The growth levels off; it is not a leak. Up to 0.1.1 the
+bytes limit was 50 MB, and the second test grew by 124 to 129 MB. Set
+`config.max_pending_rows` and `config.max_pending_bytes` to hold more
+rows through a longer outage, or to use less memory.
 
 **At exit.** `AgentTrail.stop`, which runs at exit, sends what is
 buffered and waits up to 10 seconds. From the machine above, BigQuery took

@@ -15,8 +15,10 @@ module AgentTrail
   #
   # The buffer is bounded by rows and by bytes. While BigQuery is slow or
   # down, rows beyond max_pending_rows or max_pending_bytes are dropped and
-  # counted in the log, so an outage costs log rows, not the app's memory. (The gem's own Table#insert_async
-  # queues batches without a limit, which is why this class does not use it.)
+  # counted in the log, so an outage costs log rows, not the app's memory.
+  # The limits come from the options, else from the configuration, else
+  # from DEFAULTS. (The gem's own Table#insert_async queues batches without
+  # a limit, which is why this class does not use it.)
   #
   # Each row's event_id goes to BigQuery as its insertId, so a batch the
   # client library resends is stored once (best effort, as BigQuery
@@ -27,7 +29,7 @@ module AgentTrail
       max_bytes: 5_000_000,        # bytes per request; BigQuery's limit is 10 MB
       interval: 5,                 # seconds a row may wait for a fuller batch
       max_pending_rows: 10_000,    # rows held while BigQuery is slow or down
-      max_pending_bytes: 50_000_000, # and their size, as rows with text can be MBs
+      max_pending_bytes: 10_000_000, # and their size, as rows with text can be MBs
       timeout: 15,                 # seconds per HTTP request
       retries: 3                   # retries of rate-limit and backend errors
     }.freeze
@@ -46,7 +48,8 @@ module AgentTrail
       @logger = logger || Logger.new($stderr, progname: "agent_trail")
       @table = table
       @own_table = table.nil?
-      @options = DEFAULTS.merge(options)
+      limits = {max_pending_rows: config.max_pending_rows, max_pending_bytes: config.max_pending_bytes}.compact
+      @options = DEFAULTS.merge(limits, options)
       @mutex = Mutex.new
       @wakeup = ConditionVariable.new
       @closed = false

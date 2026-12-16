@@ -169,6 +169,50 @@ RSpec.describe AgentTrail::BigQueryWriter do
       end
     end
 
+    context "with the limits set in the configuration" do
+      let(:config) { AgentTrail::Configuration.new.tap { |c| c.max_pending_rows = 6 } }
+      let(:options) { {interval: 0} }
+      let(:writer) do
+        described_class.new(config: config, table: BigQueryFakes::Table.new(service), logger: Logger.new(log), **options)
+      end
+
+      it "holds at most that many rows" do
+        writer.call(rows)
+        next_request
+        20.times { writer.call(rows) }
+
+        expect(writer.pending_count).to eq(6)
+      ensure
+        30.times { gate << :go }
+      end
+
+      context "and given as an option" do
+        let(:options) { {interval: 0, max_pending_rows: 4} }
+
+        it "uses the option" do
+          writer.call(rows)
+          next_request
+          20.times { writer.call(rows) }
+
+          expect(writer.pending_count).to eq(4)
+        ensure
+          30.times { gate << :go }
+        end
+      end
+    end
+
+    it "holds at most 10 MB of rows by default" do
+      big = described_class.new(table: BigQueryFakes::Table.new(service), logger: Logger.new(log), interval: 0)
+      big.call(rows)
+      next_request
+      50.times { big.call(rows_for(response_text: "y" * 500_000)) }
+
+      expect(big.pending_count).to be_between(36, 40)
+    ensure
+      60.times { gate << :go }
+      big&.close(timeout: 5)
+    end
+
     it "logs on close the rows dropped since the last log line" do
       writer.call(rows)
       next_request
