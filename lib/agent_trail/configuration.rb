@@ -13,6 +13,14 @@ module AgentTrail
     attr_accessor :credentials
     attr_reader :sample_rate, :content_history
 
+    # How many rows, and how many bytes of them, the writer holds while
+    # BigQuery is slow or down; rows beyond either limit are dropped and
+    # counted in the log. nil, the default, uses BigQueryWriter's: 10,000
+    # rows and 10 MB. A process grows by several times the bytes limit (see
+    # the README's Performance section). A row larger than the bytes limit
+    # is always dropped.
+    attr_reader :max_pending_rows, :max_pending_bytes
+
     CONTENT_HISTORY = %i[latest full].freeze
 
     def initialize
@@ -26,6 +34,16 @@ module AgentTrail
       @sample_rate = 1.0
       @content_history = :latest
       @enabled = true
+      @max_pending_rows = nil
+      @max_pending_bytes = nil
+    end
+
+    def max_pending_rows=(value)
+      @max_pending_rows = limit(:max_pending_rows, value)
+    end
+
+    def max_pending_bytes=(value)
+      @max_pending_bytes = limit(:max_pending_bytes, value)
     end
 
     def sample_rate=(rate)
@@ -45,6 +63,15 @@ module AgentTrail
         raise ArgumentError, "content_history must be one of #{CONTENT_HISTORY.inspect}, got #{value.inspect}"
       end
       @content_history = value
+    end
+
+    private
+
+    def limit(name, value)
+      unless value.nil? || (value.is_a?(Integer) && value.positive?)
+        raise ArgumentError, "#{name} must be a positive integer or nil, got #{value.inspect}"
+      end
+      value
     end
   end
 end

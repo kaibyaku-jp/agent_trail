@@ -45,6 +45,28 @@ RSpec.describe AgentTrail::Configuration do
     end
   end
 
+describe "buffer limits" do
+  it "are nil by default, for the writer's own" do
+    expect(config).to have_attributes(max_pending_rows: nil, max_pending_bytes: nil)
+  end
+
+  it "take positive integers, and nil back" do
+    config.max_pending_rows = 2_000
+    config.max_pending_bytes = 5_000_000
+    expect(config).to have_attributes(max_pending_rows: 2_000, max_pending_bytes: 5_000_000)
+
+    config.max_pending_bytes = nil
+    expect(config.max_pending_bytes).to be_nil
+  end
+
+  [0, -1, 1.5, "100"].each do |value|
+    it "reject #{value.inspect}" do
+      expect { config.max_pending_rows = value }.to raise_error(ArgumentError, /max_pending_rows/)
+      expect { config.max_pending_bytes = value }.to raise_error(ArgumentError, /max_pending_bytes/)
+    end
+  end
+end
+
   describe "#credentials" do
     let(:config) do
       described_class.new.tap do |c|

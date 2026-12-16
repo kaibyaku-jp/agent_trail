@@ -6,8 +6,17 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+- The writer holds at most 10 MB of rows while BigQuery is down, down
+  from 50 MB. In the README's outage test a process grew by up to 129 MB
+  at 50 MB, and grows by 38 to 82 MB now.
+
 ### Added
 
+- `config.max_pending_rows` and `config.max_pending_bytes`, so an app
+  started by the Railtie can set how much the writer holds while BigQuery
+  is down.
 - `bench/run.rb` and a Performance section in the README with what it
   measured.
 
