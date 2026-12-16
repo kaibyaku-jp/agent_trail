@@ -157,6 +157,11 @@ module AgentTrail
       live_scope&.root&.record!
     end
 
+    # The outermost with_context block running now; nil outside any.
+    def current_root
+      live_scope&.root
+    end
+
     def finish_invocation(scope, error)
       run = scope.run
       ActiveSupport::Notifications.instrument(INVOCATION_EVENT,

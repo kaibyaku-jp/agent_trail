@@ -10,7 +10,12 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Calls made with the anthropic gem, from the OpenTelemetry spans the gem
   makes: model calls (streams included), and its tool runner as an agent
-  with its calls and tool runs (`AgentTrail::Anthropic`).
+  with its calls and tool runs (`AgentTrail::Anthropic`). A call belongs to
+  the `with_context` block it started in, even when its stream is read
+  later. The gem's Bedrock, Vertex and other clients are recorded too.
+- `request_id` and `retries` in the attributes of `LLM_RESPONSE` and
+  `LLM_ERROR` rows, when the client library reports them (the anthropic
+  gem does).
 
 ## 0.2.0 - 2026-12-16
 

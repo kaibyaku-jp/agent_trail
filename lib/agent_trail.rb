@@ -89,7 +89,10 @@ module AgentTrail
         @writer = BigQueryWriter.new(config: config, logger: logger)
         @subscription = RubyLLM::Subscriber.subscribe(sink: @writer, config: config, logger: logger)
         Anthropic.processor.logger = logger if logger
-        Anthropic.attach
+        if !Anthropic.attach && defined?(::Anthropic::Client)
+          (logger || Logger.new($stderr)).info("agent_trail: no OpenTelemetry SDK is set up, so only Anthropic " \
+            "clients given AgentTrail::Anthropic.tracer_provider are recorded")
+        end
         unless @at_exit_registered
           at_exit { AgentTrail.stop }
           @at_exit_registered = true
