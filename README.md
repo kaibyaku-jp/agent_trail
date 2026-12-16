@@ -9,8 +9,9 @@ The tables, views and SQL written for the
 [official ADK plugin](https://adk.dev/integrations/bigquery-agent-analytics/)
 work on Rails apps unchanged.
 
-> **Status:** beta. It has been run against real BigQuery and real RubyLLM,
-> and until 1.0 minor versions may change how things work;
+> **Status:** beta. It has been run against real BigQuery and real RubyLLM;
+> the real anthropic gem has been run against a local stand-in of its API.
+> Until 1.0 minor versions may change how things work;
 > [CHANGELOG.md](CHANGELOG.md) says what changed. The design, in Japanese,
 > is in [docs/concept.md](docs/concept.md).
 

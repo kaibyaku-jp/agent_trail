@@ -37,6 +37,17 @@ BUNDLE_GEMFILE=gemfiles/rails_7_1.gemfile bundle exec rspec
 `spec/integration/ruby_llm_spec.rb` runs the real RubyLLM gem against a
 local fake of the OpenAI API (`spec/support/fake_openai.rb`), so it needs no
 key or network and runs with the other specs.
+`spec/integration/anthropic_spec.rb` does the same for the anthropic gem,
+with `spec/support/fake_anthropic.rb`.
+
+With an Anthropic API key, `bench/anthropic_live.rb` checks the anthropic
+adapter against the real API: a call, a stream, a tool runner and a failed
+call, printing the rows and PASS or FAIL for each check. It sends nothing to
+BigQuery and costs a few thousand tokens of a small model:
+
+```sh
+ANTHROPIC_API_KEY=... bundle exec ruby bench/anthropic_live.rb
+```
 
 `bench/run.rb` measures what agent_trail costs an app: time on the request,
 memory while BigQuery is down, and the wait at exit. It also uses the fake

@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-16
+
 ### Added
 
 - Calls made with the anthropic gem, from the OpenTelemetry spans the gem
