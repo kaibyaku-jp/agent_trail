@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- The openai gem's chat tool runner (`run_tools`) as an agent:
+  `AGENT_STARTING` and `AGENT_COMPLETED` (or `AGENT_ERROR`) around the
+  loop, with its calls and each tool it runs (`TOOL_STARTING` and
+  `TOOL_COMPLETED`, or `TOOL_ERROR`) under the agent's span. Tool
+  arguments, results and the system prompt are kept only with
+  `capture_content`.
+
 ## 0.4.0 - 2026-12-16
 
 ### Added

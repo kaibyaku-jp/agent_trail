@@ -242,19 +242,131 @@ RSpec.describe "agent_trail with the real openai gem" do
     end
   end
 
-  it "records each call of the chat tool runner" do
-    tools = [{type: "function", function: {name: "research_agent", parameters: {type: "object", properties: {}}}}]
-    answer = in_context do
-      client.chat.completions.run_tools(model: "gpt-5", messages: question, tools: tools,
-        tool_handlers: {"research_agent" => ->(_args) { "charged twice" }})
+  describe "the chat tool runner" do
+    let(:tools) { [{type: "function", function: {name: "research_agent", parameters: {type: "object", properties: {}}}}] }
+    let(:system) { {role: "system", content: "You are a billing assistant."} }
+
+    def run_tools(handler = ->(_args) { "charged twice" }, messages: [system, *question], **params)
+      client.chat.completions.run_tools(model: "gpt-5", messages: messages, tools: tools,
+        tool_handlers: {"research_agent" => handler}, **params)
     end
 
-    expect(answer.choices.first.message.content).to eq("Your refund is on its way.")
-    expect(types.count("LLM_RESPONSE")).to eq(2)
-    expect(rows.select { |r| r["event_type"] == "LLM_RESPONSE" }.map { |r| r["attributes"]["finish_reason"] })
-      .to eq(%w[tool_calls stop])
-    expect(rows.reverse.find { |r| r["event_type"] == "LLM_REQUEST" }["content"]["prompt"])
-      .to eq([{"role" => "tool", "content" => "charged twice"}])
+    it "records the loop as an agent with its calls and tool runs under it" do
+      answer = in_context { run_tools }
+
+      expect(answer.choices.first.message.content).to eq("Your refund is on its way.")
+      expect(types).to eq(%w[
+        LLM_REQUEST LLM_RESPONSE TOOL_STARTING TOOL_COMPLETED LLM_REQUEST LLM_RESPONSE
+        AGENT_STARTING AGENT_COMPLETED INVOCATION_STARTING INVOCATION_COMPLETED
+      ])
+      invocation = of("INVOCATION_STARTING")
+      agent = of("AGENT_STARTING")
+      expect(rows.map { |r| r["trace_id"] }.uniq).to eq([invocation["trace_id"]])
+      expect(rows.map { |r| r["invocation_id"] }.uniq).to eq([invocation["invocation_id"]])
+      expect(agent).to include("parent_span_id" => invocation["span_id"], "agent" => "support_app",
+        "session_id" => "s-1", "user_id" => "u-1")
+      expect(agent["attributes"]).to include("model" => "gpt-5")
+      expect(agent["content"]).to eq("text_summary" => "You are a billing assistant.")
+      expect(of("AGENT_COMPLETED")["span_id"]).to eq(agent["span_id"])
+      children = rows.select { |r| r["event_type"].start_with?("LLM_", "TOOL_") }
+      expect(children.map { |r| r["parent_span_id"] }.uniq).to eq([agent["span_id"]])
+
+      expect(rows.select { |r| r["event_type"] == "LLM_RESPONSE" }.map { |r| r["attributes"]["finish_reason"] })
+        .to eq(%w[tool_calls stop])
+      expect(of("TOOL_STARTING")["content"]).to eq("tool" => "research_agent", "tool_origin" => "LOCAL",
+        "args" => {"task" => "Find order 7"})
+      expect(of("TOOL_COMPLETED")["content"]).to eq("tool" => "research_agent", "tool_origin" => "LOCAL",
+        "result" => "charged twice")
+      expect(of("TOOL_COMPLETED")["latency_ms"]["total_ms"]).to be >= 0
+      expect(rows.reverse.find { |r| r["event_type"] == "LLM_REQUEST" }["content"]["prompt"])
+        .to eq([{"role" => "tool", "content" => "charged twice"}])
+    end
+
+    it "keeps a tool's result as the handler returned it" do
+      in_context { run_tools(->(args) { {"order" => 7, "charges" => [12.5, 12.5], "asked" => args["task"]} }) }
+
+      expect(of("TOOL_COMPLETED")["content"]["result"])
+        .to eq("order" => 7, "charges" => [12.5, 12.5], "asked" => "Find order 7")
+    end
+
+    it "records a tool that raised as TOOL_ERROR and the agent as AGENT_ERROR, and raises as before" do
+      failing = ->(_args) { raise KeyError, "order 7 is locked" }
+      expect { in_context { run_tools(failing) } }.to raise_error(KeyError, "order 7 is locked")
+
+      expect(types).to eq(%w[
+        LLM_REQUEST LLM_RESPONSE TOOL_STARTING TOOL_ERROR AGENT_STARTING AGENT_ERROR
+        INVOCATION_STARTING INVOCATION_ERROR
+      ])
+      expect(of("TOOL_ERROR")).to include("status" => "ERROR", "error_message" => "KeyError: order 7 is locked")
+      expect(of("TOOL_ERROR")["content"]).to eq("tool" => "research_agent", "tool_origin" => "LOCAL",
+        "args" => {"task" => "Find order 7"})
+      expect(of("AGENT_ERROR")).to include("status" => "ERROR", "error_message" => "KeyError: order 7 is locked")
+    end
+
+    it "records a loop stopped by max_rounds as AGENT_ERROR" do
+      expect { in_context { run_tools(max_rounds: 1) } }
+        .to raise_error(OpenAI::Helpers::Chat::ToolRunner::MaxRoundsError)
+
+      expect(types).to eq(%w[LLM_REQUEST LLM_RESPONSE AGENT_STARTING AGENT_ERROR INVOCATION_STARTING
+        INVOCATION_ERROR])
+      expect(of("AGENT_ERROR")["error_message"]).to start_with("OpenAI::Helpers::Chat::ToolRunner::MaxRoundsError")
+    end
+
+    it "puts a call made after the loop back under the invocation" do
+      in_context do
+        run_tools
+        ask
+      end
+
+      invocation = of("INVOCATION_STARTING")
+      expect(rows.reverse.find { |r| r["event_type"] == "LLM_REQUEST" }["parent_span_id"]).to eq(invocation["span_id"])
+    end
+
+    it "makes a loop outside with_context a trace of its own, with the agent at its root" do
+      run_tools
+
+      agent = of("AGENT_STARTING")
+      expect(agent["parent_span_id"]).to be_nil
+      expect(agent["invocation_id"]).to match(/\Ae-/)
+      expect(rows.map { |r| r["trace_id"] }.uniq).to eq([agent["trace_id"]])
+      expect(rows.reject { |r| r["event_type"].start_with?("AGENT_") }.map { |r| r["parent_span_id"] }.uniq)
+        .to eq([agent["span_id"]])
+      expect(types).not_to include("INVOCATION_STARTING")
+    end
+
+    context "without capture_content" do
+      let(:capture_content) { false }
+
+      it "keeps no instruction, arguments, result or error message" do
+        expect { in_context { run_tools(->(_args) { raise KeyError, "order 7 is locked" }) } }.to raise_error(KeyError)
+
+        expect(of("AGENT_STARTING")["content"]).to be_nil
+        expect(of("TOOL_STARTING")["content"]).to eq("tool" => "research_agent", "tool_origin" => "LOCAL")
+        expect(of("TOOL_ERROR")["content"]).to eq("tool" => "research_agent", "tool_origin" => "LOCAL")
+        expect(of("TOOL_ERROR")["error_message"]).to eq("KeyError")
+        expect(rows.to_s).not_to include("order 7", "billing assistant", "Find order 7")
+      end
+    end
+
+    it "records nothing, and still runs the loop, when sampled out or disabled" do
+      config.sample_rate = 0.0
+      expect(in_context { run_tools }.choices.first.message.content).to eq("Your refund is on its way.")
+      config.sample_rate = 1.0
+      config.enabled = false
+      expect(in_context { run_tools }.choices.first.message.content).to eq("Your refund is on its way.")
+
+      expect(rows).to be_empty
+    end
+
+    it "runs the loop as before when the sink fails" do
+      failing_sink = ->(_rows) { raise "BigQuery is down" }
+      AgentTrail::OpenAI.recorder = AgentTrail::OpenAI::Recorder.new(sink: failing_sink, config: config,
+        logger: Logger.new(log))
+
+      expect(in_context { run_tools }.choices.first.message.content).to eq("Your refund is on its way.")
+      expect(log.string).to include("agent_trail dropped an OpenAI call: RuntimeError")
+      expect(log.string).not_to include("BigQuery is down")
+    end
   end
 
   context "when a call fails" do

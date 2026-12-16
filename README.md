@@ -77,7 +77,7 @@ Rows in `agent_events`, as the ADK plugin writes them:
 |---|---|
 | A [RubyLLM](https://rubyllm.com) model call | `LLM_REQUEST`, then `LLM_RESPONSE` or `LLM_ERROR` |
 | A tool call | `TOOL_STARTING`, then `TOOL_COMPLETED` or `TOOL_ERROR` |
-| A run of a `RubyLLM::Agent` | `AGENT_STARTING`, then `AGENT_COMPLETED` or `AGENT_ERROR` |
+| A run of a `RubyLLM::Agent`, or of the anthropic or openai gem's tool runner | `AGENT_STARTING`, then `AGENT_COMPLETED` or `AGENT_ERROR` |
 | A `with_context` block that made calls | `INVOCATION_STARTING`, then `INVOCATION_COMPLETED` or `INVOCATION_ERROR` |
 
 Each pair shares a span. The calls made in a `with_context` block share its
@@ -194,11 +194,12 @@ row is marked `is_truncated`.
 
 Calls made with the openai gem, OpenAI's official SDK, are recorded too:
 chat completions and the Responses API, streams with their time to first
-token, and each call the chat tool runner (`run_tools`) makes. Nothing
-needs setting up: when the gem is loaded, `AgentTrail.start` puts a module
-in front of `OpenAI::Client#request`, which every call goes through, and
-other endpoints, such as embeddings, pass by untouched. An app that loads
-the gem after agent_trail starts calls `AgentTrail::OpenAI.install`.
+token, and the chat tool runner (`run_tools`) as an agent with its calls
+and tool runs. Nothing needs setting up: when the gem is loaded,
+`AgentTrail.start` puts a module in front of `OpenAI::Client#request`,
+which every call goes through, and one in front of the tool runner. Other
+endpoints, such as embeddings, pass by untouched. An app that loads the
+gem after agent_trail starts calls `AgentTrail::OpenAI.install`.
 
 As with the anthropic gem, a call belongs to the `with_context` block it
 started in, so a stream read later, or in another user's block, is still

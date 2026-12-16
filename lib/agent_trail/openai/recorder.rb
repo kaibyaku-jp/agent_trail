@@ -8,7 +8,11 @@ module AgentTrail
     # Records the openai gem's chat completions and Responses API calls,
     # from the request OpenAI::Client#request is given and what it returns:
     # LLM_REQUEST and LLM_RESPONSE, or LLM_ERROR. The gem has no tracing of
-    # its own, so AgentTrail::OpenAI puts this in front of that method.
+    # its own, so AgentTrail::OpenAI puts this in front of that method. Its
+    # chat tool runner is recorded as an agent, AGENT_STARTING and
+    # AGENT_COMPLETED (or AGENT_ERROR), with the calls it makes and the
+    # tools it runs, TOOL_STARTING and TOOL_COMPLETED (or TOOL_ERROR), under
+    # its span.
     #
     # Who and what a call belongs to is taken when the request starts: a
     # stream is often read after the with_context block that made it has
@@ -68,6 +72,78 @@ module AgentTrail
       CANCELLED = ErrorType.new(name: "cancelled")
       private_constant :CANCELLED
 
+      # Runs the tool runner's loop, given its params, as an agent: the
+      # calls and tool runs in it are children of the agent's span. Outside
+      # with_context the agent is a trace of its own.
+      def agent(params)
+        agent = begin
+          start_agent(params)
+        rescue => e
+          warn_dropped(e)
+          nil
+        end
+        return yield unless agent
+
+        returned = false
+        begin
+          result = yield
+          returned = true
+          result
+        rescue Exception => e # standard:disable Lint/RescueException
+          agent.error = e
+          raise
+        ensure
+          agent.error ||= CANCELLED unless returned
+          finish_agent(agent)
+        end
+      end
+
+      # The runner's prepared tool call, handler and arguments, with the
+      # handler wrapped so its run is recorded. Anything shaped otherwise is
+      # left as it is.
+      def with_tool_recorded(prepared)
+        return prepared unless prepared.is_a?(Array) && prepared.length == 3 && prepared[1].respond_to?(:call)
+
+        wire_call, handler, arguments = prepared
+        name = dig(wire_call, :function, :name).to_s
+        [wire_call, ->(args) { tool(name, args) { handler.call(args) } }, arguments]
+      rescue => e
+        warn_dropped(e)
+        prepared
+      end
+
+      # A tool run: TOOL_STARTING and TOOL_COMPLETED, or TOOL_ERROR when the
+      # handler raised. What it returns is kept only with capture_content.
+      def tool(name, arguments)
+        start = begin
+          start_tool
+        rescue => e
+          warn_dropped(e)
+          nil
+        end
+        return yield unless start
+
+        tool = ToolCall.new(name: name, origin: "LOCAL", started_at: Time.now, **ids(start))
+        tool.args = arguments if config.capture_content
+        returned = false
+        begin
+          output = yield
+          returned = true
+          tool.result = output if config.capture_content
+          output
+        rescue Exception => e # standard:disable Lint/RescueException
+          tool.error = e
+          raise
+        ensure
+          tool.error ||= CANCELLED unless returned
+          finish_tool(tool, start)
+        end
+      end
+
+      # A running tool runner. span is the agent's span in Context.
+      AgentStart = Struct.new(:span, :token, :model, :instruction, :error)
+      private_constant :AgentStart
+
       # The state of one call, from its request to its end.
       class Call
         attr_reader :start, :body, :api, :started_at, :started_mono
@@ -100,16 +176,73 @@ module AgentTrail
 
       private
 
-      def start_call(client, req)
-        return unless req.is_a?(Hash) && req[:method] == :post && PATHS.include?(req[:path]) && recording?
+      def start_agent(params)
+        return unless recording?
 
+        model = get(params, :model)&.to_s
+        instruction = if config.capture_content
+          system = Array(get(params, :messages)).select { |m| SYSTEM_ROLES.include?(get(m, :role).to_s) }
+          system.filter_map { |m| message_text(m) }.join("\n\n") unless system.empty?
+        end
+        token = Object.new
+        AgentStart.new(span: Context.start_agent(nil, token), token: token, model: model, instruction: instruction)
+      end
+
+      # Closes the agent's span even when recording it fails, so it cannot
+      # outlive the run.
+      def finish_agent(agent)
+        span = Context.finish_agent(agent.token)
+        return unless span && recording? && Sampling.trace_sampled?(config, span.run.trace_id)
+
+        run = AgentRun.new(
+          model: agent.model, instruction: agent.instruction, started_at: span.started_at, finished_at: Time.now,
+          error: agent.error, trace_id: span.run.trace_id, span_id: span.span_id,
+          parent_span_id: span.parent_span_id, invocation_id: span.run.invocation_id
+        )
+        (@sink || AgentTrail.writer).call(RowBuilder.new(config: config, context: AgentTrail.current_context).agent_rows(run))
+        Context.record!
+      rescue => e
+        warn_dropped(e)
+      end
+
+      def start_tool
+        return unless recording?
+
+        start = start_now
+        return unless start.sampled
+
+        start.root&.record!
+        start
+      end
+
+      def finish_tool(tool, start)
+        tool.finished_at = Time.now
+        tool.result = nil if tool.error
+        (@sink || AgentTrail.writer)&.call(RowBuilder.new(config: config, context: start.context).tool_rows(tool))
+      rescue => e
+        warn_dropped(e)
+      end
+
+      # Who and what something starting now belongs to.
+      def start_now
         run = Context.current_run
         trace_id = run&.trace_id || Ids.trace_id
-        start = Start.new(
+        Start.new(
           trace_id: trace_id, span_id: Ids.span_id, parent_span_id: run && Context.parent_span_id(run),
           invocation_id: run&.invocation_id, context: AgentTrail.current_context, root: Context.current_root,
           sampled: Sampling.trace_sampled?(config, trace_id)
         )
+      end
+
+      def ids(start)
+        {trace_id: start.trace_id, span_id: start.span_id, parent_span_id: start.parent_span_id,
+         invocation_id: start.invocation_id}
+      end
+
+      def start_call(client, req)
+        return unless req.is_a?(Hash) && req[:method] == :post && PATHS.include?(req[:path]) && recording?
+
+        start = start_now
         return unless start.sampled
 
         # The block learns now that it has a call, so it writes its
