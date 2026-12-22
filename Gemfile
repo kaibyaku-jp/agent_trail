@@ -19,7 +19,7 @@ gem "ruby_llm", "~> 2.2"
 gem "webrick"
 
 # The Anthropic specs run the real anthropic gem against a local fake server.
-gem "anthropic", "~> 2.21"
+gem "anthropic", "~> 2.23"
 
 # Ids reads the current OpenTelemetry span when the app loads OpenTelemetry.
 gem "opentelemetry-sdk", "~> 1.5"
