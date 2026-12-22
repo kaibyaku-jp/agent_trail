@@ -25,4 +25,4 @@ gem "anthropic", "~> 2.21"
 gem "opentelemetry-sdk", "~> 1.5"
 
 # The OpenAI specs run the real openai gem against a local fake server.
-gem "openai", "~> 1.14"
+gem "openai", "~> 1.18"
