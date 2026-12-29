@@ -15,7 +15,7 @@ gem "rspec", "~> 3.12"
 gem "standard", "~> 1.50"
 
 # The integration specs run the real RubyLLM against a local fake server.
-gem "ruby_llm", "~> 2.2"
+gem "ruby_llm", "~> 2.3"
 gem "webrick"
 
 # The Anthropic specs run the real anthropic gem against a local fake server.
